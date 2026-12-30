@@ -5,6 +5,23 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-30
+
+### Added
+- **Multi-ZIP Feed Merge (`gtfs_urls`):** Enhanced `scripts/gtfs_to_sqlite.py` and `scripts/build_pipeline.py` to accept either a single `gtfs_url` (100% backwards compatible) or a `gtfs_urls` list to merge multiple GTFS ZIP archives into a single regional SQLite database. When merging more than one feed, all feed-scoped IDs (`stop_id`, `parent_station`, `route_id`, `agency_id`, `trip_id`, `service_id`, `block_id`, `shape_id`) are prefixed by feed index (`f0_`, `f1_`, ...) to prevent primary/foreign-key collisions, and combined `ETag` / `Last-Modified` / SHA-256 digests power Smart Skip across all feeds.
+- **Phase 2 CZ/SK Regions Enabled (`config/regions.json`):** Verified HTTP 200 and enabled 5 live regions:
+  - `cz_brno_jmk` (Brno & IDS JMK)
+  - `sk_trencin_tsk` (Trenčín & TSK — configured via `gtfs_urls` with `sad-trencin-as.zip`, ready to merge MHD Trenčín once a public feed is published)
+  - `cz_praha_pid` (Praha a Středočeský kraj — PID, `smoke_test_stop: "Muzeum"`)
+  - `sk_national_rail` (Slovensko vlaky — ŽSR / ZSSK, aligned with Android `RegionRegistry.REGION_SK_NATIONAL_RAIL`, `smoke_test_stop: "Bratislava"`, with per-region `allow_expired: true` while upstream transitions to 2026/27 timetable)
+  - `cz_national_rail` (Česká republika vlaky — SŽ / CZPTT, `smoke_test_stop: "Praha"`)
+- **Per-Region `allow_expired` Flag (`scripts/build_pipeline.py`):** Regions in `config/regions.json` can now declare `"allow_expired": true` to bypass expiry rejection during validation and Smart Skip without relaxing the global safety gate for other regions.
+- **Multi-ZIP Unit Tests (`tests/test_pipeline.py`):** Added pytest tests covering multi-ZIP ID-collision prevention, cross-feed FTS4 stop search, combined Smart Skip (`ETag` & SHA-256), and Phase 2 region registry verification.
+
+### Changed
+- Set explicit `timeout-minutes: 45` on the `build-gtfs` job in `.github/workflows/build-gtfs.yml` to accommodate all 5 enabled regions.
+- Retained `stops_fts` as **FTS4** (`notindexed=stop_id, tokenize=unicode61`) for universal stock Android SQLite compatibility.
+
 ## [0.1.2] - 2026-12-30
 
 ### Fixed

@@ -2,9 +2,11 @@
 """Streaming GTFS ZIP -> SQLite builder (canonical schema_version = 1).
 
 Produces a compact, read-only-optimized SQLite database (4096-byte page size,
-DELETE journal mode, WITHOUT ROWID on high-volume tables, FTS5 stop search
-index, post-load indexes, ANALYZE + VACUUM) plus deterministic gzip level-9
-compression and SHA-256 checksums.
+DELETE journal mode, WITHOUT ROWID on high-volume tables, FTS4 stop search
+index for universal Android SQLite compatibility, post-load indexes,
+ANALYZE + VACUUM) plus deterministic gzip level-9 compression and SHA-256
+checksums. Supports merging multiple GTFS ZIP feeds into a single regional DB
+with feed-index ID prefixing to prevent primary/foreign-key collisions.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import sys
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, BinaryIO, Iterator
+from typing import Any, BinaryIO, Iterator, Sequence
 
 from unidecode import unidecode
 
@@ -314,7 +316,13 @@ def _flush_batch(cur: sqlite3.Cursor, sql: str, batch: list[tuple[Any, ...]]) ->
     return count
 
 
-def _load_stops(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
+def _prefix_id(value: str | None, id_prefix: str) -> str | None:
+    if value is None:
+        return None
+    return f"{id_prefix}{value}" if id_prefix else value
+
+
+def _load_stops(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "") -> int:
     sql = """
         INSERT OR REPLACE INTO stops (
             stop_id, stop_name, stop_name_ascii, stop_lat, stop_lon,
@@ -338,13 +346,13 @@ def _load_stops(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
             continue
         batch.append(
             (
-                stop_id,
+                _prefix_id(stop_id, id_prefix),
                 stop_name,
                 normalize_ascii(stop_name),
                 stop_lat,
                 stop_lon,
                 parse_int(row.get("location_type"), 0),
-                clean_str(row.get("parent_station")),
+                _prefix_id(clean_str(row.get("parent_station")), id_prefix),
                 clean_str(row.get("platform_code")),
                 clean_str(row.get("zone_id")),
                 parse_int(row.get("wheelchair_boarding"), 0),
@@ -358,7 +366,7 @@ def _load_stops(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
     return total
 
 
-def _load_routes(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
+def _load_routes(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "") -> int:
     sql = """
         INSERT OR REPLACE INTO routes (
             route_id, agency_id, route_short_name, route_long_name,
@@ -377,8 +385,8 @@ def _load_routes(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
         route_short = clean_str(row.get("route_short_name")) or route_long or route_id
         batch.append(
             (
-                route_id,
-                clean_str(row.get("agency_id")),
+                _prefix_id(route_id, id_prefix),
+                _prefix_id(clean_str(row.get("agency_id")), id_prefix),
                 route_short,
                 route_long,
                 parse_int(row.get("route_type"), 3),
@@ -394,7 +402,7 @@ def _load_routes(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
     return total
 
 
-def _load_trips(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
+def _load_trips(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "") -> int:
     sql = """
         INSERT OR REPLACE INTO trips (
             trip_id, route_id, service_id, trip_headsign, direction_id,
@@ -413,13 +421,13 @@ def _load_trips(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
             continue
         batch.append(
             (
-                trip_id,
-                route_id,
-                service_id,
+                _prefix_id(trip_id, id_prefix),
+                _prefix_id(route_id, id_prefix),
+                _prefix_id(service_id, id_prefix),
                 clean_str(row.get("trip_headsign")),
                 parse_int(row.get("direction_id"), 0),
-                clean_str(row.get("block_id")),
-                clean_str(row.get("shape_id")),
+                _prefix_id(clean_str(row.get("block_id")), id_prefix),
+                _prefix_id(clean_str(row.get("shape_id")), id_prefix),
                 parse_int(row.get("wheelchair_accessible"), 0),
                 parse_int(row.get("bikes_allowed"), 0),
             )
@@ -432,7 +440,7 @@ def _load_trips(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
     return total
 
 
-def _load_stop_times(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
+def _load_stop_times(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "") -> int:
     sql = """
         INSERT OR REPLACE INTO stop_times (
             trip_id, stop_sequence, stop_id, arrival_sec, departure_sec,
@@ -464,9 +472,9 @@ def _load_stop_times(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
 
         batch.append(
             (
-                trip_id,
+                _prefix_id(trip_id, id_prefix),
                 seq,
-                stop_id,
+                _prefix_id(stop_id, id_prefix),
                 arr_sec,
                 dep_sec,
                 parse_int(row.get("pickup_type"), 0),
@@ -482,7 +490,7 @@ def _load_stop_times(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
     return total
 
 
-def _load_calendar(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
+def _load_calendar(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "") -> int:
     sql = """
         INSERT OR REPLACE INTO calendar (
             service_id, monday, tuesday, wednesday, thursday,
@@ -501,7 +509,7 @@ def _load_calendar(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
             continue
         batch.append(
             (
-                service_id,
+                _prefix_id(service_id, id_prefix),
                 parse_int(row.get("monday"), 0),
                 parse_int(row.get("tuesday"), 0),
                 parse_int(row.get("wednesday"), 0),
@@ -521,7 +529,7 @@ def _load_calendar(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
     return total
 
 
-def _load_calendar_dates(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
+def _load_calendar_dates(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "") -> int:
     sql = """
         INSERT OR REPLACE INTO calendar_dates (
             service_id, date, exception_type
@@ -537,7 +545,7 @@ def _load_calendar_dates(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
         if not service_id or date_int is None or exc_type is None:
             skipped += 1
             continue
-        batch.append((service_id, date_int, exc_type))
+        batch.append((_prefix_id(service_id, id_prefix), date_int, exc_type))
         if len(batch) >= BATCH_SIZE:
             total += _flush_batch(cur, sql, batch)
     total += _flush_batch(cur, sql, batch)
@@ -546,7 +554,7 @@ def _load_calendar_dates(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
     return total
 
 
-def _load_shapes(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
+def _load_shapes(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "") -> int:
     sql = """
         INSERT OR REPLACE INTO shapes (
             shape_id, shape_pt_sequence, shape_pt_lat, shape_pt_lon, shape_dist_traveled
@@ -569,7 +577,7 @@ def _load_shapes(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
             continue
         batch.append(
             (
-                shape_id,
+                _prefix_id(shape_id, id_prefix),
                 seq,
                 lat,
                 lon,
@@ -584,7 +592,7 @@ def _load_shapes(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
     return total
 
 
-def _load_transfers(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
+def _load_transfers(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "") -> int:
     sql = """
         INSERT OR REPLACE INTO transfers (
             from_stop_id, to_stop_id, transfer_type, min_transfer_time
@@ -601,8 +609,8 @@ def _load_transfers(zf: zipfile.ZipFile, cur: sqlite3.Cursor) -> int:
             continue
         batch.append(
             (
-                from_id,
-                to_id,
+                _prefix_id(from_id, id_prefix),
+                _prefix_id(to_id, id_prefix),
                 parse_int(row.get("transfer_type"), 0),
                 parse_optional_int(row.get("min_transfer_time")),
             )
@@ -744,16 +752,69 @@ def compress_db_gzip(db_path: Path, gz_path: Path) -> tuple[str, int, str, int]:
     )
 
 
+def _merge_feed_infos(feed_infos: list[dict[str, str]]) -> dict[str, str]:
+    """Merge feed_info metadata from one or more GTFS feeds."""
+    if len(feed_infos) == 1:
+        return dict(feed_infos[0])
+
+    publishers: list[str] = []
+    versions: list[str] = []
+    start_dates: list[int] = []
+    end_dates: list[int] = []
+    agency_tz = ""
+
+    for info in feed_infos:
+        pub = info.get("feed_publisher_name", "").strip()
+        if pub and pub not in publishers:
+            publishers.append(pub)
+        ver = info.get("feed_version", "").strip()
+        if ver and ver not in versions:
+            versions.append(ver)
+        if not agency_tz and info.get("agency_timezone"):
+            agency_tz = info["agency_timezone"]
+        s_int = parse_date_int(info.get("feed_start_date"))
+        e_int = parse_date_int(info.get("feed_end_date"))
+        if s_int is not None:
+            start_dates.append(s_int)
+        if e_int is not None:
+            end_dates.append(e_int)
+
+    merged: dict[str, str] = {
+        "feed_publisher_name": " + ".join(publishers),
+        "feed_version": "+".join(versions),
+    }
+    if agency_tz:
+        merged["agency_timezone"] = agency_tz
+    # Only trust feed_info bounds when every feed declared them; otherwise compute from calendar tables
+    if len(start_dates) == len(feed_infos):
+        merged["feed_start_date"] = str(min(start_dates))
+    if len(end_dates) == len(feed_infos):
+        merged["feed_end_date"] = str(max(end_dates))
+    return merged
+
+
 def build_gtfs_sqlite(
-    gtfs_zip_path: Path,
+    gtfs_zip_path: Path | Sequence[Path],
     output_db_path: Path,
     region_id: str,
     timezone: str = "",
     output_gz_path: Path | None = None,
 ) -> BuildResult:
-    """Build canonical schema_version = 1 SQLite DB (and optional .db.gz) from a GTFS ZIP."""
+    """Build canonical schema_version = 1 SQLite DB (and optional .db.gz) from 1+ GTFS ZIPs.
+
+    When multiple GTFS ZIP paths are provided, all feed-scoped IDs (stop_id,
+    parent_station, route_id, agency_id, trip_id, service_id, block_id,
+    shape_id) are prefixed with ``f{idx}_`` so IDs from different feeds never
+    collide. Single-ZIP builds preserve original IDs unchanged.
+    """
     t0 = time.monotonic()
-    gtfs_zip_path = Path(gtfs_zip_path)
+    if isinstance(gtfs_zip_path, (str, Path)):
+        zip_paths = [Path(gtfs_zip_path)]
+    else:
+        zip_paths = [Path(p) for p in gtfs_zip_path]
+    if not zip_paths:
+        raise ValueError("At least one GTFS ZIP path must be provided")
+
     output_db_path = Path(output_db_path)
     output_db_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -764,6 +825,7 @@ def build_gtfs_sqlite(
             candidate.unlink()
 
     built_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    multi_feed = len(zip_paths) > 1
 
     conn = sqlite3.connect(str(output_db_path))
     try:
@@ -778,20 +840,33 @@ def build_gtfs_sqlite(
         conn.executescript(SCHEMA_DDL)
         cur = conn.cursor()
 
-        with zipfile.ZipFile(gtfs_zip_path, "r") as zf:
-            feed_info = _extract_feed_info(zf)
-            resolved_tz = timezone or feed_info.get("agency_timezone", "")
+        counts: dict[str, int] = {
+            "stops": 0,
+            "routes": 0,
+            "trips": 0,
+            "stop_times": 0,
+            "calendar": 0,
+            "calendar_dates": 0,
+            "shapes": 0,
+            "transfers": 0,
+        }
+        feed_infos: list[dict[str, str]] = []
 
-            counts: dict[str, int] = {}
-            counts["stops"] = _load_stops(zf, cur)
-            counts["routes"] = _load_routes(zf, cur)
-            counts["trips"] = _load_trips(zf, cur)
-            counts["stop_times"] = _load_stop_times(zf, cur)
-            counts["calendar"] = _load_calendar(zf, cur)
-            counts["calendar_dates"] = _load_calendar_dates(zf, cur)
-            counts["shapes"] = _load_shapes(zf, cur)
-            counts["transfers"] = _load_transfers(zf, cur)
+        for idx, zpath in enumerate(zip_paths):
+            id_prefix = f"f{idx}_" if multi_feed else ""
+            with zipfile.ZipFile(zpath, "r") as zf:
+                feed_infos.append(_extract_feed_info(zf))
+                counts["stops"] += _load_stops(zf, cur, id_prefix)
+                counts["routes"] += _load_routes(zf, cur, id_prefix)
+                counts["trips"] += _load_trips(zf, cur, id_prefix)
+                counts["stop_times"] += _load_stop_times(zf, cur, id_prefix)
+                counts["calendar"] += _load_calendar(zf, cur, id_prefix)
+                counts["calendar_dates"] += _load_calendar_dates(zf, cur, id_prefix)
+                counts["shapes"] += _load_shapes(zf, cur, id_prefix)
+                counts["transfers"] += _load_transfers(zf, cur, id_prefix)
 
+        feed_info = _merge_feed_infos(feed_infos)
+        resolved_tz = timezone or feed_info.get("agency_timezone", "")
         valid_from, valid_to = _compute_validity_dates(cur, feed_info)
 
         meta_rows = [
@@ -806,7 +881,7 @@ def build_gtfs_sqlite(
         ]
         cur.executemany("INSERT OR REPLACE INTO feed_meta(key, value) VALUES (?, ?)", meta_rows)
 
-        # Populate and optimize FTS5 virtual table after stops bulk load
+        # Populate and optimize FTS4 virtual table after stops bulk load
         cur.execute(
             "INSERT INTO stops_fts(stop_id, stop_name, stop_name_ascii) "
             "SELECT stop_id, stop_name, stop_name_ascii FROM stops;"
@@ -861,7 +936,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Build a canonical schema_version=1 SQLite database from a GTFS ZIP."
     )
-    parser.add_argument("--gtfs", required=True, type=Path, help="Input GTFS .zip path")
+    parser.add_argument(
+        "--gtfs",
+        required=True,
+        nargs="+",
+        type=Path,
+        help="Input GTFS .zip path(s) (pass multiple paths to merge into one regional DB)",
+    )
     parser.add_argument("--out-db", required=True, type=Path, help="Output .db path")
     parser.add_argument("--out-gz", type=Path, default=None, help="Optional output .db.gz path")
     parser.add_argument("--region-id", required=True, help="Region identifier (e.g. cz_brno_jmk)")

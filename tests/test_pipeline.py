@@ -664,3 +664,341 @@ def test_pipeline_fails_nonzero_without_previous_manifest(tmp_path: Path) -> Non
     assert statuses == {"cz_brno_jmk": "failed_no_previous"}
     assert "cz_brno_jmk" not in manifest["regions"]
 
+
+# ---------------------------------------------------------------------------
+# 5. Multi-ZIP merge (gtfs_urls) tests: no ID collisions, FTS4, Smart Skip
+# ---------------------------------------------------------------------------
+
+
+def _sample_second_feed_colliding_ids(
+    *,
+    valid_from: str = "20260201",
+    valid_to: str = "20280331",
+) -> dict[str, str]:
+    """Second GTFS feed reusing identical IDs (S_CESKA, R1, T1, SVC_WK, SH1) to test prefixing."""
+    return {
+        "agency.txt": (
+            "agency_id,agency_name,agency_url,agency_timezone\n"
+            "DPMB,Transdev Trenčín MHD,https://www.transdev.sk,Europe/Bratislava\n"
+        ),
+        "stops.txt": (
+            "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station,platform_code,zone_id,wheelchair_boarding\n"
+            "S_CESKA,Mierové námestie,48.89420,18.04110,0,P_CESKA,A,1,1\n"
+            "P_CESKA,Mierové námestie,48.89420,18.04110,1,,,1,1\n"
+            "S_HLAVNI,Sihoť IV,48.90250,18.06120,0,,1,1,1\n"
+        ),
+        "routes.txt": (
+            "route_id,agency_id,route_short_name,route_long_name,route_type,route_color,route_text_color\n"
+            "R1,DPMB,11,Mierové námestie - Sihoť IV,3,0055AA,FFFFFF\n"
+        ),
+        "trips.txt": (
+            "route_id,service_id,trip_id,trip_headsign,direction_id,block_id,shape_id,wheelchair_accessible,bikes_allowed\n"
+            "R1,SVC_WK,T1,Sihoť IV,0,B1,SH1,1,1\n"
+        ),
+        "stop_times.txt": (
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type,shape_dist_traveled\n"
+            "T1,09:00:00,09:00:30,S_CESKA,1,0,0,0.0\n"
+            "T1,09:10:00,09:10:00,S_HLAVNI,2,0,0,2.1\n"
+        ),
+        "calendar.txt": (
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+            f"SVC_WK,1,1,1,1,1,1,1,{valid_from},{valid_to}\n"
+        ),
+        "calendar_dates.txt": (
+            "service_id,date,exception_type\n"
+            "SVC_WK,20261224,2\n"
+        ),
+        "shapes.txt": (
+            "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence,shape_dist_traveled\n"
+            "SH1,48.89420,18.04110,1,0.0\n"
+            "SH1,48.90250,18.06120,2,2.1\n"
+        ),
+        "transfers.txt": (
+            "from_stop_id,to_stop_id,transfer_type,min_transfer_time\n"
+            "S_CESKA,S_HLAVNI,2,120\n"
+        ),
+        "feed_info.txt": (
+            "feed_publisher_name,feed_publisher_url,feed_lang,feed_start_date,feed_end_date,feed_version\n"
+            f"Transdev SK,https://www.transdev.sk,sk,{valid_from},{valid_to},2026.12.31\n"
+        ),
+    }
+
+
+def test_build_gtfs_sqlite_multi_zip_merge_no_collisions_and_fts4(tmp_path: Path) -> None:
+    zip_a = make_gtfs_zip(tmp_path / "feed_a.zip", sample_cz_sk_gtfs_files())
+    zip_b = make_gtfs_zip(tmp_path / "feed_b.zip", _sample_second_feed_colliding_ids())
+    out_db = tmp_path / "merged.db"
+    out_gz = tmp_path / "merged.db.gz"
+
+    result = build_gtfs_sqlite(
+        gtfs_zip_path=[zip_a, zip_b],
+        output_db_path=out_db,
+        region_id="sk_trencin_tsk",
+        timezone="Europe/Bratislava",
+        output_gz_path=out_gz,
+    )
+
+    # Sum of counts from both feeds (zero overwritten rows despite identical source IDs)
+    assert result.counts["stops"] == 5 + 3
+    assert result.counts["routes"] == 2 + 1
+    assert result.counts["trips"] == 2 + 1
+    assert result.counts["stop_times"] == 4 + 2
+    assert result.counts["calendar"] == 1 + 1
+    assert result.counts["calendar_dates"] == 2 + 1
+    assert result.counts["shapes"] == 3 + 2
+    assert result.counts["transfers"] == 2 + 1
+    assert result.valid_from == "20260101"
+    assert result.valid_to == "20280331"
+    assert "IDS JMK" in result.feed_publisher_name
+    assert "Transdev SK" in result.feed_publisher_name
+
+    conn = sqlite3.connect(str(out_db))
+    try:
+        # Confirm stops_fts is FTS4 for universal Android SQLite compatibility
+        fts_ddl = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='stops_fts';"
+        ).fetchone()[0]
+        assert "USING fts4(" in fts_ddl.lower() or "using fts4(" in fts_ddl.lower()
+        assert "notindexed=stop_id" in fts_ddl.lower()
+        assert "tokenize=unicode61" in fts_ddl.lower()
+
+        # Confirm both feeds' colliding IDs coexist with f0_ and f1_ prefixes
+        stop_ids = {row[0] for row in conn.execute("SELECT stop_id FROM stops;").fetchall()}
+        assert "f0_S_CESKA" in stop_ids
+        assert "f1_S_CESKA" in stop_ids
+        assert "f0_P_CESKA" in stop_ids
+        assert "f1_P_CESKA" in stop_ids
+
+        # Confirm foreign-key consistency across trips -> routes, calendar, shapes, stop_times
+        f1_parent = conn.execute(
+            "SELECT parent_station FROM stops WHERE stop_id='f1_S_CESKA';"
+        ).fetchone()[0]
+        assert f1_parent == "f1_P_CESKA"
+
+        f1_trip = conn.execute(
+            "SELECT route_id, service_id, shape_id FROM trips WHERE trip_id='f1_T1';"
+        ).fetchone()
+        assert f1_trip == ("f1_R1", "f1_SVC_WK", "f1_SH1")
+
+        f1_st_stops = [
+            row[0]
+            for row in conn.execute(
+                "SELECT stop_id FROM stop_times WHERE trip_id='f1_T1' ORDER BY stop_sequence;"
+            ).fetchall()
+        ]
+        assert f1_st_stops == ["f1_S_CESKA", "f1_S_HLAVNI"]
+
+        # Confirm FTS4 search finds stops from BOTH merged feeds (ASCII & diacritics)
+        from_feed0 = conn.execute(
+            "SELECT stop_id, stop_name FROM stops_fts WHERE stops_fts MATCH 'trencin*';"
+        ).fetchall()
+        assert any(sid == "f0_S_TRENCIN" for sid, _ in from_feed0)
+
+        from_feed1 = conn.execute(
+            "SELECT stop_id, stop_name FROM stops_fts WHERE stops_fts MATCH 'sihot*';"
+        ).fetchall()
+        assert any(sid == "f1_S_HLAVNI" and name == "Sihoť IV" for sid, name in from_feed1)
+    finally:
+        conn.close()
+
+    # Validate merged DB via validate_database against stops from both feeds
+    ref_date = dt.date(2026, 6, 1)
+    assert validate_database(out_gz, smoke_test_stop="trencin", reference_date=ref_date).ok
+    assert validate_database(out_gz, smoke_test_stop="Mierove namestie", reference_date=ref_date).ok
+
+
+def test_pipeline_multi_zip_gtfs_urls_combined_smart_skip(tmp_path: Path) -> None:
+    cfg = {
+        "schema_version": 1,
+        "release_tag": "data-v1",
+        "regions": [
+            {
+                "id": "sk_trencin_tsk",
+                "enabled": True,
+                "country": "SK",
+                "timezone": "Europe/Bratislava",
+                "name": {"cs": "Trenčín (TSK + MHD)", "sk": "Trenčín (TSK + MHD)"},
+                "bbox": {"min_lat": 48.47, "min_lon": 17.34, "max_lat": 49.33, "max_lon": 18.82},
+                "gtfs_urls": [
+                    "https://example.test/sad-trencin.zip",
+                    "https://example.test/mhd-trencin.zip",
+                ],
+                "smoke_test_stop": "sihot",
+                "db_filename": "region_sk_trencin_tsk.db.gz",
+            }
+        ],
+    }
+    cfg_path = tmp_path / "regions_multi.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    zip_a_bytes = make_gtfs_zip(tmp_path / "a.zip", sample_cz_sk_gtfs_files()).read_bytes()
+    zip_b_bytes = make_gtfs_zip(tmp_path / "b.zip", _sample_second_feed_colliding_ids()).read_bytes()
+    ref_date = dt.date(2026, 6, 1)
+
+    # Run 1: Initial multi-ZIP build
+    s1 = MagicMock(spec=requests.Session)
+    s1.headers = {}
+    s1.get.side_effect = lambda url, **kw: FakeResponse(
+        headers={"ETag": '"etag-a"' if "sad-" in url else '"etag-b"'},
+        body=zip_a_bytes if "sad-" in url else zip_b_bytes,
+    )
+    out1 = tmp_path / "out1"
+    manifest1, statuses1, code1 = run_pipeline(
+        config_path=cfg_path,
+        out_dir=out1,
+        reference_date=ref_date,
+        session=s1,
+    )
+    assert code1 == 0
+    assert statuses1 == {"sk_trencin_tsk": "rebuilt"}
+    entry1 = manifest1["regions"]["sk_trencin_tsk"]
+    assert entry1["source_etag"] == '"etag-a"|"etag-b"'
+
+    # Run 2: Both ETags unchanged -> skipped_head (no GET)
+    s2 = MagicMock(spec=requests.Session)
+    s2.headers = {}
+    s2.head.side_effect = lambda url, **kw: FakeResponse(
+        headers={"ETag": '"etag-a"' if "sad-" in url else '"etag-b"'}
+    )
+    s2.get.side_effect = AssertionError("GET should not be called when combined ETag matches")
+    out2 = tmp_path / "out2"
+    _, statuses2, code2 = run_pipeline(
+        config_path=cfg_path,
+        out_dir=out2,
+        previous_manifest_path=out1 / "manifest.json",
+        reference_date=ref_date,
+        session=s2,
+    )
+    assert code2 == 0
+    assert statuses2 == {"sk_trencin_tsk": "skipped_head"}
+
+    # Run 3: Feed B ETag changed but bytes identical -> skipped_sha256
+    s3 = MagicMock(spec=requests.Session)
+    s3.headers = {}
+    s3.head.side_effect = lambda url, **kw: FakeResponse(
+        headers={"ETag": '"etag-a"' if "sad-" in url else '"etag-b-v2"'}
+    )
+    s3.get.side_effect = lambda url, **kw: FakeResponse(
+        headers={"ETag": '"etag-a"' if "sad-" in url else '"etag-b-v2"'},
+        body=zip_a_bytes if "sad-" in url else zip_b_bytes,
+    )
+    out3 = tmp_path / "out3"
+    manifest3, statuses3, code3 = run_pipeline(
+        config_path=cfg_path,
+        out_dir=out3,
+        previous_manifest_path=out1 / "manifest.json",
+        reference_date=ref_date,
+        session=s3,
+    )
+    assert code3 == 0
+    assert statuses3 == {"sk_trencin_tsk": "skipped_sha256"}
+    assert manifest3["regions"]["sk_trencin_tsk"]["source_etag"] == '"etag-a"|"etag-b-v2"'
+
+    # Run 4: Feed B content actually changes -> rebuilt with new combined source_sha256
+    updated_b_files = _sample_second_feed_colliding_ids(valid_to="20280630")
+    zip_b_v2_bytes = make_gtfs_zip(tmp_path / "b_v2.zip", updated_b_files).read_bytes()
+    s4 = MagicMock(spec=requests.Session)
+    s4.headers = {}
+    s4.head.side_effect = lambda url, **kw: FakeResponse(
+        headers={"ETag": '"etag-a"' if "sad-" in url else '"etag-b-v3"'}
+    )
+    s4.get.side_effect = lambda url, **kw: FakeResponse(
+        headers={"ETag": '"etag-a"' if "sad-" in url else '"etag-b-v3"'},
+        body=zip_a_bytes if "sad-" in url else zip_b_v2_bytes,
+    )
+    out4 = tmp_path / "out4"
+    manifest4, statuses4, code4 = run_pipeline(
+        config_path=cfg_path,
+        out_dir=out4,
+        previous_manifest_path=out3 / "manifest.json",
+        reference_date=ref_date,
+        session=s4,
+    )
+    assert code4 == 0
+    assert statuses4 == {"sk_trencin_tsk": "rebuilt"}
+    assert manifest4["regions"]["sk_trencin_tsk"]["source_sha256"] != entry1["source_sha256"]
+    assert manifest4["regions"]["sk_trencin_tsk"]["valid_to"] == "20280630"
+
+
+def test_regions_json_phase2_enabled_regions() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    cfg = json.loads((repo_root / "config" / "regions.json").read_text(encoding="utf-8"))
+    enabled_ids = {r["id"] for r in cfg["regions"] if r.get("enabled")}
+    assert enabled_ids == {
+        "cz_brno_jmk",
+        "sk_trencin_tsk",
+        "cz_praha_pid",
+        "sk_national_rail",
+        "cz_national_rail",
+    }
+    zssk = next(r for r in cfg["regions"] if r["id"] == "sk_national_rail")
+    assert zssk.get("allow_expired") is True
+
+
+def test_pipeline_per_region_allow_expired(tmp_path: Path) -> None:
+    cfg = {
+        "schema_version": 1,
+        "release_tag": "data-v1",
+        "regions": [
+            {
+                "id": "sk_national_rail",
+                "enabled": True,
+                "country": "SK",
+                "timezone": "Europe/Bratislava",
+                "name": {"cs": "SK Rail", "sk": "SK Rail"},
+                "bbox": {"min_lat": 47.73, "min_lon": 16.83, "max_lat": 49.61, "max_lon": 22.57},
+                "gtfs_url": "https://example.test/zssk.zip",
+                "allow_expired": True,
+                "smoke_test_stop": "trencin",
+                "db_filename": "region_sk_national_rail.db.gz",
+            }
+        ],
+    }
+    cfg_path = tmp_path / "regions_expired.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    expired_zip_bytes = make_gtfs_zip(
+        tmp_path / "expired.zip",
+        sample_cz_sk_gtfs_files(valid_from="20251214", valid_to="20261212"),
+    ).read_bytes()
+    ref_date = dt.date(2026, 12, 30)
+
+    # Run 1: Global allow_expired=False, but per-region allow_expired=True allows build
+    s1 = MagicMock(spec=requests.Session)
+    s1.headers = {}
+    s1.get.side_effect = lambda url, **kw: FakeResponse(
+        headers={"ETag": '"zssk-v1"'},
+        body=expired_zip_bytes,
+    )
+    out1 = tmp_path / "out1"
+    manifest1, statuses1, code1 = run_pipeline(
+        config_path=cfg_path,
+        out_dir=out1,
+        allow_expired=False,
+        reference_date=ref_date,
+        session=s1,
+    )
+    assert code1 == 0
+    assert statuses1 == {"sk_national_rail": "rebuilt"}
+    assert manifest1["regions"]["sk_national_rail"]["valid_to"] == "20261212"
+    assert (out1 / "region_sk_national_rail.db.gz").exists()
+
+    # Run 2: Subsequent Smart Skip also honors per-region allow_expired=True
+    s2 = MagicMock(spec=requests.Session)
+    s2.headers = {}
+    s2.head.side_effect = lambda url, **kw: FakeResponse(headers={"ETag": '"zssk-v1"'})
+    s2.get.side_effect = AssertionError("GET should not be called on Smart Skip")
+    out2 = tmp_path / "out2"
+    _, statuses2, code2 = run_pipeline(
+        config_path=cfg_path,
+        out_dir=out2,
+        previous_manifest_path=out1 / "manifest.json",
+        allow_expired=False,
+        reference_date=ref_date,
+        session=s2,
+    )
+    assert code2 == 0
+    assert statuses2 == {"sk_national_rail": "skipped_head"}
+
+
+

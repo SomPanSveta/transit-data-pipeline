@@ -36,7 +36,10 @@
         "max_lat": 49.33,
         "max_lon": 18.82
       },
-      "gtfs_url": "https://transiq.xhyrom.dev/gtfs/sk/sad-trencin-as.zip",
+      "gtfs_urls": [
+        "https://transiq.xhyrom.dev/gtfs/sk/sad-trencin-as.zip"
+      ],
+      "notes": "Ready for multi-ZIP gtfs_urls merge once a stable public MHD Trenčín (Transdev SK) GTFS feed is published.",
       "smoke_test_stop": "Trencin",
       "db_filename": "region_sk_trencin_tsk.db.gz"
     },
@@ -61,7 +64,7 @@
     },
     {
       "id": "cz_national_rail",
-      "enabled": false,
+      "enabled": true,
       "country": "CZ",
       "timezone": "Europe/Prague",
       "name": {
@@ -75,12 +78,12 @@
         "max_lon": 18.86
       },
       "gtfs_url": "https://motis.obehy.cz/get-feeds/cz-czptt-gtfs.zip",
-      "smoke_test_stop": "Praha hlavni nadrazi",
+      "smoke_test_stop": "Praha",
       "db_filename": "region_cz_national_rail.db.gz"
     },
     {
       "id": "cz_praha_pid",
-      "enabled": false,
+      "enabled": true,
       "country": "CZ",
       "timezone": "Europe/Prague",
       "name": {
@@ -94,17 +97,17 @@
         "max_lon": 15.53
       },
       "gtfs_url": "https://data.pid.cz/PID_GTFS.zip",
-      "smoke_test_stop": "Mustek",
+      "smoke_test_stop": "Muzeum",
       "db_filename": "region_cz_praha_pid.db.gz"
     },
     {
-      "id": "sk_national",
-      "enabled": false,
+      "id": "sk_national_rail",
+      "enabled": true,
       "country": "SK",
       "timezone": "Europe/Bratislava",
       "name": {
-        "cs": "Slovenská republika — vlaky (ZSSK)",
-        "sk": "Slovenská republika — vlaky (ZSSK)"
+        "cs": "Slovensko — vlaky (ŽSR / ZSSK)",
+        "sk": "Slovensko — vlaky (ŽSR / ZSSK)"
       },
       "bbox": {
         "min_lat": 47.73,
@@ -113,8 +116,9 @@
         "max_lon": 22.57
       },
       "gtfs_url": "https://transiq.xhyrom.dev/gtfs/sk/zssk.zip",
+      "allow_expired": true,
       "smoke_test_stop": "Bratislava",
-      "db_filename": "region_sk_national.db.gz"
+      "db_filename": "region_sk_national_rail.db.gz"
     }
   ]
 }

@@ -158,6 +158,50 @@ def _build_db_url(release_base_url: str, db_filename: str) -> str:
     return f"{base}/{db_filename}"
 
 
+def _get_region_gtfs_urls(region_cfg: dict[str, Any]) -> list[str]:
+    """Return list of GTFS ZIP URLs for a region (supports gtfs_url or gtfs_urls)."""
+    raw_urls = region_cfg.get("gtfs_urls")
+    if raw_urls is not None:
+        if not isinstance(raw_urls, list) or not raw_urls:
+            raise ValueError(
+                f"Region {region_cfg.get('id')!r} has invalid 'gtfs_urls' (must be non-empty list)"
+            )
+        urls = [str(u).strip() for u in raw_urls if str(u).strip()]
+        if not urls:
+            raise ValueError(
+                f"Region {region_cfg.get('id')!r} has empty 'gtfs_urls'"
+            )
+        return urls
+
+    single_url = region_cfg.get("gtfs_url")
+    if single_url and str(single_url).strip():
+        return [str(single_url).strip()]
+
+    raise ValueError(
+        f"Region {region_cfg.get('id')!r} must specify 'gtfs_url' or 'gtfs_urls'"
+    )
+
+
+def _combine_optional_headers(values: list[str | None]) -> str | None:
+    """Combine per-feed HTTP header values into a single deterministic key.
+
+    For single-feed regions returns the original header unchanged. For multi-feed
+    regions returns a pipe-joined string only when EVERY feed returned a value.
+    """
+    if len(values) == 1:
+        return values[0]
+    if all(v is not None for v in values):
+        return "|".join(v for v in values if v is not None)
+    return None
+
+
+def _combine_sha256_digests(digests: list[str]) -> str:
+    """Return single digest unchanged, or SHA-256 of joined digests for multi-feed."""
+    if len(digests) == 1:
+        return digests[0]
+    return hashlib.sha256(":".join(digests).encode("utf-8")).hexdigest()
+
+
 def process_region(
     region_cfg: dict[str, Any],
     prev_entry: dict[str, Any] | None,
@@ -169,51 +213,70 @@ def process_region(
     allow_expired: bool = False,
     reference_date: dt.date | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Process a single region: Smart Skip -> download -> build -> validate -> fallback."""
+    """Process a single region (1 or more GTFS feeds): Smart Skip -> download -> build -> validate -> fallback."""
     region_id = region_cfg["id"]
-    gtfs_url = region_cfg["gtfs_url"]
+    gtfs_urls = _get_region_gtfs_urls(region_cfg)
     db_filename = region_cfg.get("db_filename") or f"region_{region_id}.db.gz"
     smoke_stop = region_cfg.get("smoke_test_stop")
     ref_date = reference_date or dt.datetime.now(dt.timezone.utc).date()
+    region_allow_expired = bool(allow_expired or region_cfg.get("allow_expired", False))
 
     can_skip = (not force_rebuild) and is_entry_valid_for_skip(
-        prev_entry, prev_manifest_schema, allow_expired, ref_date
+        prev_entry, prev_manifest_schema, region_allow_expired, ref_date
     )
 
-    # 1. HTTP HEAD Smart Skip
-    head_etag: str | None = None
-    head_last_mod: str | None = None
+    # 1. HTTP HEAD Smart Skip (combined across all feed URLs)
+    head_etags: list[str | None] = [None] * len(gtfs_urls)
+    head_last_mods: list[str | None] = [None] * len(gtfs_urls)
     if can_skip and prev_entry is not None:
-        head_etag, head_last_mod = head_check(gtfs_url, session)
-        if is_unchanged_by_headers(prev_entry, head_etag, head_last_mod):
+        for idx, url in enumerate(gtfs_urls):
+            etag, last_mod = head_check(url, session)
+            head_etags[idx] = etag
+            head_last_mods[idx] = last_mod
+        combined_head_etag = _combine_optional_headers(head_etags)
+        combined_head_last_mod = _combine_optional_headers(head_last_mods)
+        if is_unchanged_by_headers(prev_entry, combined_head_etag, combined_head_last_mod):
             logger.info(
                 "[%s] Smart Skip via HTTP HEAD (ETag=%s, Last-Modified=%s).",
                 region_id,
-                head_etag,
-                head_last_mod,
+                combined_head_etag,
+                combined_head_last_mod,
             )
             return dict(prev_entry), "skipped_head"
 
     # 2. Download + Build + Validate inside isolated temp directory
     with tempfile.TemporaryDirectory(prefix=f"gtfs_build_{region_id}_") as tmp_str:
         tmp_dir = Path(tmp_str)
-        zip_path = tmp_dir / f"{region_id}.zip"
         db_path = tmp_dir / f"region_{region_id}.db"
         gz_path = tmp_dir / db_filename
 
-        try:
-            source_sha256, get_etag, get_last_mod = download_gtfs(gtfs_url, zip_path, session)
-        except Exception as exc:
-            logger.error("[%s] Upstream download failed (%s): %s", region_id, gtfs_url, exc)
-            if prev_entry is not None:
-                logger.warning("[%s] Falling back to previous manifest entry.", region_id)
-                return dict(prev_entry), "fallback_previous"
-            return None, "failed_no_previous"
+        zip_paths: list[Path] = []
+        feed_sha256s: list[str] = []
+        eff_etags: list[str | None] = []
+        eff_last_mods: list[str | None] = []
 
-        effective_etag = get_etag or head_etag
-        effective_last_mod = get_last_mod or head_last_mod
+        for idx, url in enumerate(gtfs_urls):
+            zname = f"{region_id}.zip" if len(gtfs_urls) == 1 else f"{region_id}_{idx}.zip"
+            zip_path = tmp_dir / zname
+            try:
+                sha256, get_etag, get_last_mod = download_gtfs(url, zip_path, session)
+            except Exception as exc:
+                logger.error("[%s] Upstream download failed (%s): %s", region_id, url, exc)
+                if prev_entry is not None:
+                    logger.warning("[%s] Falling back to previous manifest entry.", region_id)
+                    return dict(prev_entry), "fallback_previous"
+                return None, "failed_no_previous"
 
-        # 3. Source SHA-256 Smart Skip
+            zip_paths.append(zip_path)
+            feed_sha256s.append(sha256)
+            eff_etags.append(get_etag or head_etags[idx])
+            eff_last_mods.append(get_last_mod or head_last_mods[idx])
+
+        source_sha256 = _combine_sha256_digests(feed_sha256s)
+        effective_etag = _combine_optional_headers(eff_etags)
+        effective_last_mod = _combine_optional_headers(eff_last_mods)
+
+        # 3. Source SHA-256 Smart Skip (combined across all feeds)
         if (
             can_skip
             and prev_entry is not None
@@ -231,10 +294,10 @@ def process_region(
                 updated_prev["source_last_modified"] = effective_last_mod
             return updated_prev, "skipped_sha256"
 
-        # 4. Build SQLite + gzip
+        # 4. Build SQLite + gzip (single ZIP or multi-ZIP merge)
         try:
             build_result = build_gtfs_sqlite(
-                gtfs_zip_path=zip_path,
+                gtfs_zip_path=zip_paths[0] if len(zip_paths) == 1 else zip_paths,
                 output_db_path=db_path,
                 region_id=region_id,
                 timezone=region_cfg.get("timezone", ""),
@@ -251,7 +314,7 @@ def process_region(
         validation = validate_database(
             db_path=db_path,
             smoke_test_stop=smoke_stop,
-            allow_expired=allow_expired,
+            allow_expired=region_allow_expired,
             reference_date=ref_date,
         )
         if not validation.ok:
