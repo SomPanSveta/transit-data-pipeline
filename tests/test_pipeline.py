@@ -920,19 +920,43 @@ def test_pipeline_multi_zip_gtfs_urls_combined_smart_skip(tmp_path: Path) -> Non
     assert manifest4["regions"]["sk_trencin_tsk"]["valid_to"] == "20280630"
 
 
-def test_regions_json_phase2_enabled_regions() -> None:
+def test_regions_json_phase3_enabled_regions() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     cfg = json.loads((repo_root / "config" / "regions.json").read_text(encoding="utf-8"))
     enabled_ids = {r["id"] for r in cfg["regions"] if r.get("enabled")}
     assert enabled_ids == {
         "cz_brno_jmk",
         "sk_trencin_tsk",
+        "cz_national_bus",
+        "cz_national_rail",
         "cz_praha_pid",
         "sk_national_rail",
-        "cz_national_rail",
+        "sk_bratislava_idsbk",
+        "sk_kosice_ksk",
+        "sk_zilina_zsk",
+        "sk_presov_psk",
     }
     zssk = next(r for r in cfg["regions"] if r["id"] == "sk_national_rail")
     assert zssk.get("allow_expired") is True
+
+    # Newly added regions must not require allow_expired and must have valid metadata
+    for rid in (
+        "cz_national_bus",
+        "sk_bratislava_idsbk",
+        "sk_kosice_ksk",
+        "sk_zilina_zsk",
+        "sk_presov_psk",
+    ):
+        reg = next(r for r in cfg["regions"] if r["id"] == rid)
+        assert not reg.get("allow_expired", False), f"{rid} should not need allow_expired"
+        assert reg["country"] in ("CZ", "SK")
+        assert reg["timezone"] in ("Europe/Prague", "Europe/Bratislava")
+        assert "cs" in reg["name"] and "sk" in reg["name"]
+        assert reg["smoke_test_stop"]
+        assert reg["db_filename"] == f"region_{rid}.db.gz"
+        bbox = reg["bbox"]
+        assert bbox["min_lat"] < bbox["max_lat"]
+        assert bbox["min_lon"] < bbox["max_lon"]
 
 
 def test_pipeline_per_region_allow_expired(tmp_path: Path) -> None:

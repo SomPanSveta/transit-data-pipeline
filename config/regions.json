@@ -44,8 +44,8 @@
       "db_filename": "region_sk_trencin_tsk.db.gz"
     },
     {
-      "id": "cz_national",
-      "enabled": false,
+      "id": "cz_national_bus",
+      "enabled": true,
       "country": "CZ",
       "timezone": "Europe/Prague",
       "name": {
@@ -60,7 +60,7 @@
       },
       "gtfs_url": "https://motis.obehy.cz/get-feeds/cz-jdf-filtered-gtfs.zip",
       "smoke_test_stop": "Praha",
-      "db_filename": "region_cz_national.db.gz"
+      "db_filename": "region_cz_national_bus.db.gz"
     },
     {
       "id": "cz_national_rail",
@@ -119,6 +119,96 @@
       "allow_expired": true,
       "smoke_test_stop": "Bratislava",
       "db_filename": "region_sk_national_rail.db.gz"
+    },
+    {
+      "id": "sk_bratislava_idsbk",
+      "enabled": true,
+      "country": "SK",
+      "timezone": "Europe/Bratislava",
+      "name": {
+        "cs": "Bratislava a Bratislavský kraj (IDS BK / DPB)",
+        "sk": "Bratislava a Bratislavský kraj (IDS BK / DPB)"
+      },
+      "bbox": {
+        "min_lat": 47.99,
+        "min_lon": 16.84,
+        "max_lat": 48.62,
+        "max_lon": 17.59
+      },
+      "gtfs_urls": [
+        "https://transiq.xhyrom.dev/gtfs/sk/dpb.zip",
+        "https://transiq.xhyrom.dev/gtfs/sk/ids-bk_regional.zip"
+      ],
+      "smoke_test_stop": "Hlavna stanica",
+      "db_filename": "region_sk_bratislava_idsbk.db.gz"
+    },
+    {
+      "id": "sk_kosice_ksk",
+      "enabled": true,
+      "country": "SK",
+      "timezone": "Europe/Bratislava",
+      "name": {
+        "cs": "Košice a Košický kraj (IDS Východ — eurobus / ARRIVA)",
+        "sk": "Košice a Košický kraj (IDS Východ — eurobus / ARRIVA)"
+      },
+      "bbox": {
+        "min_lat": 48.35,
+        "min_lon": 20.03,
+        "max_lat": 49.39,
+        "max_lon": 22.39
+      },
+      "gtfs_urls": [
+        "https://transiq.xhyrom.dev/gtfs/sk/eurobus-as.zip",
+        "https://transiq.xhyrom.dev/gtfs/sk/arriva-michalovce-as.zip"
+      ],
+      "notes": "Regional IDS Vychod bus feeds (eurobus + ARRIVA Michalovce); ready for multi-ZIP merge once DPMK publishes a public GTFS feed.",
+      "smoke_test_stop": "Kosice",
+      "db_filename": "region_sk_kosice_ksk.db.gz"
+    },
+    {
+      "id": "sk_zilina_zsk",
+      "enabled": true,
+      "country": "SK",
+      "timezone": "Europe/Bratislava",
+      "name": {
+        "cs": "Žilina a Žilinský kraj (IDS ŽSK — SAD Žilina / ARRIVA)",
+        "sk": "Žilina a Žilinský kraj (IDS ŽSK — SAD Žilina / ARRIVA)"
+      },
+      "bbox": {
+        "min_lat": 48.05,
+        "min_lon": 18.40,
+        "max_lat": 49.59,
+        "max_lon": 20.06
+      },
+      "gtfs_urls": [
+        "https://transiq.xhyrom.dev/gtfs/sk/sad-zilina-as.zip",
+        "https://transiq.xhyrom.dev/gtfs/sk/arriva-liorbus-as.zip"
+      ],
+      "notes": "Regional IDS ZSK bus feeds (SAD Zilina + ARRIVA Liorbus); ready for multi-ZIP merge once DPMZ publishes a public GTFS feed.",
+      "smoke_test_stop": "Zilina",
+      "db_filename": "region_sk_zilina_zsk.db.gz"
+    },
+    {
+      "id": "sk_presov_psk",
+      "enabled": true,
+      "country": "SK",
+      "timezone": "Europe/Bratislava",
+      "name": {
+        "cs": "Prešov a Prešovský kraj (DPMP / SAD Prešov)",
+        "sk": "Prešov a Prešovský kraj (DPMP / SAD Prešov)"
+      },
+      "bbox": {
+        "min_lat": 48.75,
+        "min_lon": 20.28,
+        "max_lat": 49.44,
+        "max_lon": 22.01
+      },
+      "gtfs_urls": [
+        "https://transiq.xhyrom.dev/gtfs/sk/dpmp.zip",
+        "https://transiq.xhyrom.dev/gtfs/sk/sad-presov-sk.zip"
+      ],
+      "smoke_test_stop": "Trojica",
+      "db_filename": "region_sk_presov_psk.db.gz"
     }
   ]
 }

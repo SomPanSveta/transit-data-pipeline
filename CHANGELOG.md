@@ -5,6 +5,17 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-30
+
+### Added
+- **Phase 3 CZ/SK Regions Enabled (`config/regions.json`):** Verified HTTP 200 and enabled 5 additional live regions (bringing total enabled regions from 5 to 10):
+  - `sk_bratislava_idsbk` (Bratislava a Bratislavský kraj — multi-ZIP merge of DPB urban MHD `dpb.zip` + IDS BK regional buses `ids-bk_regional.zip`, `smoke_test_stop: "Hlavna stanica"`)
+  - `sk_kosice_ksk` (Košice a Košický kraj — IDS Východ regional multi-ZIP merge of `eurobus-as.zip` + `arriva-michalovce-as.zip`, `smoke_test_stop: "Kosice"`, ready to merge DPMK MHD once a public GTFS feed is published)
+  - `sk_zilina_zsk` (Žilina a Žilinský kraj — IDS ŽSK regional multi-ZIP merge of `sad-zilina-as.zip` + `arriva-liorbus-as.zip`, `smoke_test_stop: "Zilina"`, ready to merge DPMŽ MHD once a public GTFS feed is published)
+  - `sk_presov_psk` (Prešov a Prešovský kraj — multi-ZIP merge of DPMP urban MHD `dpmp.zip` + `sad-presov-sk.zip`, `smoke_test_stop: "Trojica"`)
+  - `cz_national_bus` (Česká republika — celostátní autobusy CIS JŘ / JDF via `cz-jdf-filtered-gtfs.zip`, `smoke_test_stop: "Praha"`)
+- **Phase 3 Region Registry Tests (`tests/test_pipeline.py`):** Updated registry assertions to validate all 10 enabled regions, bounding boxes, localized `cs`/`sk` names, `db_filename` conventions, and non-expired status for all new regions.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added
