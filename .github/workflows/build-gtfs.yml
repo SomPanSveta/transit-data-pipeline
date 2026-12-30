@@ -1,0 +1,93 @@
+name: Build GTFS SQLite Databases
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      region_id:
+        description: 'Optional single region ID to rebuild (leave empty for all enabled regions)'
+        required: false
+        default: ''
+        type: string
+      force_rebuild:
+        description: 'Force rebuild even if upstream ETag / Last-Modified / SHA-256 is unchanged'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gtfs-build-v1
+  cancel-in-progress: false
+
+jobs:
+  build-gtfs:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: data-v1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Ensure rolling release exists and fetch previous manifest
+        run: |
+          mkdir -p prev out
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --title "GTFS Prebuilt SQLite Data (schema v1)" \
+              --notes "Rolling nightly prebuilt GTFS SQLite databases (schema_version = 1) and manifest.json."
+          fi
+          gh release download "$RELEASE_TAG" \
+            --pattern "manifest.json" \
+            --dir prev \
+            --clobber || echo "No previous manifest.json found in release $RELEASE_TAG; starting fresh."
+
+      - name: Run GTFS-to-SQLite pipeline
+        shell: bash
+        run: |
+          ARGS=(
+            --config config/regions.json
+            --out-dir out
+            --release-base-url "https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}"
+          )
+          if [ -f prev/manifest.json ]; then
+            ARGS+=(--previous-manifest prev/manifest.json)
+          fi
+          if [ -n "${{ inputs.region_id }}" ]; then
+            ARGS+=(--region-id "${{ inputs.region_id }}")
+          fi
+          if [ "${{ inputs.force_rebuild }}" = "true" ]; then
+            ARGS+=(--force-rebuild)
+          fi
+          python scripts/build_pipeline.py "${ARGS[@]}"
+
+      - name: Upload updated databases and manifest to rolling release
+        shell: bash
+        run: |
+          shopt -s nullglob
+          FILES=(out/*.db.gz)
+          if [ -f out/manifest.json ]; then
+            FILES+=(out/manifest.json)
+          fi
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "No output artifacts to upload."
+            exit 0
+          fi
+          echo "Uploading artifacts to release $RELEASE_TAG: ${FILES[*]}"
+          gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber

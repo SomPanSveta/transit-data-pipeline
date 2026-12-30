@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "release_tag": "data-v1",
+  "regions": [
+    {
+      "id": "cz_brno_jmk",
+      "enabled": true,
+      "country": "CZ",
+      "timezone": "Europe/Prague",
+      "name": {
+        "cs": "Brno a Jihomoravský kraj (IDS JMK)",
+        "sk": "Brno a Juhomoravský kraj (IDS JMK)"
+      },
+      "bbox": {
+        "min_lat": 48.61,
+        "min_lon": 15.54,
+        "max_lat": 49.64,
+        "max_lon": 17.64
+      },
+      "gtfs_url": "https://www.arcgis.com/sharing/rest/content/items/379d2e9a7907460c8ca7fda1f3e84328/data",
+      "smoke_test_stop": "Hlavni nadrazi",
+      "db_filename": "region_cz_brno_jmk.db.gz"
+    },
+    {
+      "id": "sk_trencin_tsk",
+      "enabled": true,
+      "country": "SK",
+      "timezone": "Europe/Bratislava",
+      "name": {
+        "cs": "Trenčín a Trenčínský kraj (SAD Trenčín / TSK)",
+        "sk": "Trenčín a Trenčiansky kraj (SAD Trenčín / TSK)"
+      },
+      "bbox": {
+        "min_lat": 48.47,
+        "min_lon": 17.34,
+        "max_lat": 49.33,
+        "max_lon": 18.82
+      },
+      "gtfs_url": "https://transiq.xhyrom.dev/gtfs/sk/sad-trencin-as.zip",
+      "smoke_test_stop": "Trencin",
+      "db_filename": "region_sk_trencin_tsk.db.gz"
+    },
+    {
+      "id": "cz_national",
+      "enabled": false,
+      "country": "CZ",
+      "timezone": "Europe/Prague",
+      "name": {
+        "cs": "Česká republika — celostátní autobusy (CIS JŘ / JDF)",
+        "sk": "Česká republika — celoštátne autobusy (CIS JŘ / JDF)"
+      },
+      "bbox": {
+        "min_lat": 48.55,
+        "min_lon": 12.09,
+        "max_lat": 51.06,
+        "max_lon": 18.86
+      },
+      "gtfs_url": "https://motis.obehy.cz/get-feeds/cz-jdf-filtered-gtfs.zip",
+      "smoke_test_stop": "Praha",
+      "db_filename": "region_cz_national.db.gz"
+    },
+    {
+      "id": "cz_national_rail",
+      "enabled": false,
+      "country": "CZ",
+      "timezone": "Europe/Prague",
+      "name": {
+        "cs": "Česká republika — vlaky (SŽ / CZPTT)",
+        "sk": "Česká republika — vlaky (SŽ / CZPTT)"
+      },
+      "bbox": {
+        "min_lat": 48.55,
+        "min_lon": 12.09,
+        "max_lat": 51.06,
+        "max_lon": 18.86
+      },
+      "gtfs_url": "https://motis.obehy.cz/get-feeds/cz-czptt-gtfs.zip",
+      "smoke_test_stop": "Praha hlavni nadrazi",
+      "db_filename": "region_cz_national_rail.db.gz"
+    },
+    {
+      "id": "cz_praha_pid",
+      "enabled": false,
+      "country": "CZ",
+      "timezone": "Europe/Prague",
+      "name": {
+        "cs": "Praha a Středočeský kraj (PID)",
+        "sk": "Praha a Stredočeský kraj (PID)"
+      },
+      "bbox": {
+        "min_lat": 49.50,
+        "min_lon": 13.40,
+        "max_lat": 50.62,
+        "max_lon": 15.53
+      },
+      "gtfs_url": "https://data.pid.cz/PID_GTFS.zip",
+      "smoke_test_stop": "Mustek",
+      "db_filename": "region_cz_praha_pid.db.gz"
+    },
+    {
+      "id": "sk_national",
+      "enabled": false,
+      "country": "SK",
+      "timezone": "Europe/Bratislava",
+      "name": {
+        "cs": "Slovenská republika — vlaky (ZSSK)",
+        "sk": "Slovenská republika — vlaky (ZSSK)"
+      },
+      "bbox": {
+        "min_lat": 47.73,
+        "min_lon": 16.83,
+        "max_lat": 49.61,
+        "max_lon": 22.57
+      },
+      "gtfs_url": "https://transiq.xhyrom.dev/gtfs/sk/zssk.zip",
+      "smoke_test_stop": "Bratislava",
+      "db_filename": "region_sk_national.db.gz"
+    }
+  ]
+}
