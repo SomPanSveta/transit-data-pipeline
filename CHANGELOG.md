@@ -5,6 +5,11 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Documentation
+- Updated `README.md` with the **Spojka** app name, full table of all 10 live CZ/SK regions, multi-ZIP `gtfs_urls` merging, and Android-compatible FTS4 documentation.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
