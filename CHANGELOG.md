@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Documentation
-- Updated `README.md` with the **Spojka** app name, full table of all 10 live CZ/SK regions, multi-ZIP `gtfs_urls` merging, and Android-compatible FTS4 documentation.
+- Updated `README.md` with the **Spojka** app name (`dev.spojka.transit`, `SomPanSveta/spojka-android`), full table of all 10 live CZ/SK regions, multi-ZIP `gtfs_urls` merging, and Android-compatible FTS4 documentation.
 
 ## [0.3.0] - 2026-12-30
 

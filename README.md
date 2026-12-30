@@ -1,6 +1,6 @@
 # Transit Data Pipeline (`transit-data-pipeline`)
 
-Zero-cost, nightly GitHub Actions + Python GTFS-to-SQLite data pipeline for **Spojka** ([`SomPanSveta/spoj-android`](https://github.com/SomPanSveta/spoj-android), `dev.spoj.transit`), producing compact, read-only-optimized SQLite databases (`schema_version = 1`) and a rolling `manifest.json` hosted via GitHub Releases (`data-v1`).
+Zero-cost, nightly GitHub Actions + Python GTFS-to-SQLite data pipeline for **Spojka** ([`SomPanSveta/spojka-android`](https://github.com/SomPanSveta/spojka-android), `dev.spojka.transit`), producing compact, read-only-optimized SQLite databases (`schema_version = 1`) and a rolling `manifest.json` hosted via GitHub Releases (`data-v1`).
 
 ## Enabled CZ/SK Regions (`config/regions.json`)
 
