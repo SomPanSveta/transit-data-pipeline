@@ -5,6 +5,11 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-30
+
+### Fixed
+- Run pytest via `python -m pytest -v` in `.github/workflows/ci.yml` so the repository root is on `sys.path` on Linux GitHub Actions runners.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added
