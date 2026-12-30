@@ -5,6 +5,11 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-30
+
+### Fixed
+- Switched `stops_fts` virtual table from `fts5` to `fts4` (`notindexed=stop_id, tokenize=unicode61`) for universal compatibility with stock Android `SQLiteDatabase` across all Android devices (API 26–36), since AOSP SQLite is compiled with FTS4 rather than FTS5.
+
 ## [0.1.1] - 2026-12-30
 
 ### Fixed

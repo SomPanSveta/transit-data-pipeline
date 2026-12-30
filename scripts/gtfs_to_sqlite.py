@@ -144,11 +144,12 @@ CREATE TABLE transfers (
     PRIMARY KEY (from_stop_id, to_stop_id)
 );
 
-CREATE VIRTUAL TABLE stops_fts USING fts5(
-    stop_id UNINDEXED,
+CREATE VIRTUAL TABLE stops_fts USING fts4(
+    stop_id,
     stop_name,
     stop_name_ascii,
-    tokenize='unicode61 remove_diacritics 2'
+    notindexed=stop_id,
+    tokenize=unicode61
 );
 """
 
