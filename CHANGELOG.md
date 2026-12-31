@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- Updated `README.md` with full documentation and CLI usage for the deterministic MHD Trenčín PDF + OSM → GTFS generator (`scripts/generate_trencin_mhd_gtfs.py`), standalone `data-v1/mhd_trencin_gtfs.zip` publishing, and `generated_gtfs` pipeline support.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added
