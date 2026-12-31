@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- **Automatic OpenStreetMap Transit Route `shapes` Enricher (`scripts/osm_shapes_enricher.py`, `scripts/gtfs_to_sqlite.py`, `scripts/build_pipeline.py`):**
+  - Regions in `config/regions.json` with `"enrich_osm_shapes": true` whose upstream GTFS feed omits `shapes.txt` (`0` rows in `shapes`) are now automatically enriched with precomputed offline route polylines from OpenStreetMap `type=route` transit relations (`tram`, `light_rail`, `trolleybus`, `bus`, `train`) before `ANALYZE`, `VACUUM`, and gzip compression. Feeds that already provide official `shapes.txt` keep theirs untouched.
+  - Queries Overpass API with 3 fallback mirrors (`overpass-api.de`, `overpass.kumi.systems`, `maps.mail.ru`), polite `User-Agent`, 45s timeout, retry/backoff, and non-fatal savepoint rollback resilience so nightly `02:00 UTC` builds still succeed cleanly if Overpass is unreachable.
+  - Clean endpoint-proximity way stitching (orienting reversed first/adjacent ways, filtering `platform*` / `stop*` members, healing out-of-order split ways, and splitting discontinuities to prevent multi-kilometer jump lines), extended GTFS mode matching (including `route_type = 800` for Brno trolleybuses and PTv1 bidirectional relations), dynamic-programming monotonic forward stop alignment (`median <= 180 m`), and exact first-to-last GTFS stop terminal trimming.
+- **Enabled Offline OSM Shapes on Brno & IDS JMK (`config/regions.json`):** Set `"enrich_osm_shapes": true` on `cz_brno_jmk`, enriching 269 routes (11/12 trams, 14/14 trolleybuses, 25/28 trains, 219 buses) and 47,746 trips (`1,500` unique shapes / `770,196` points) with 0 ms offline SQLite `shapes`.
+- **OSM Shapes Test Suite (`tests/test_osm_shapes.py`):** Added 14 unit and integration tests covering reversed-way stitching, split-way healing, forward vs. reverse direction matching, terminal loop & short-turn trimming, official `shapes.txt` preservation, Overpass mirror failover, and graceful non-fatal fallback (41 total pytest tests).
+
 ## [0.3.1] - 2026-12-31
 
 ### Fixed

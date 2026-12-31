@@ -302,6 +302,8 @@ def process_region(
                 region_id=region_id,
                 timezone=region_cfg.get("timezone", ""),
                 output_gz_path=gz_path,
+                enrich_osm_shapes=bool(region_cfg.get("enrich_osm_shapes", False)),
+                bbox=region_cfg.get("bbox"),
             )
         except Exception as exc:
             logger.error("[%s] GTFS-to-SQLite build failed: %s", region_id, exc)
@@ -356,12 +358,13 @@ def process_region(
             "updated_at": build_result.built_at,
         }
         logger.info(
-            "[%s] Built & validated successfully: stops=%d trips=%d stop_times=%d "
+            "[%s] Built & validated successfully: stops=%d trips=%d stop_times=%d shapes=%d "
             "size=%dB -> %dB gz (%.2fs)",
             region_id,
             build_result.counts.get("stops", 0),
             build_result.counts.get("trips", 0),
             build_result.counts.get("stop_times", 0),
+            build_result.counts.get("shapes", 0),
             build_result.uncompressed_size_bytes,
             build_result.compressed_size_bytes or 0,
             build_result.elapsed_seconds,

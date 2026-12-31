@@ -18,6 +18,7 @@
         "max_lon": 17.64
       },
       "gtfs_url": "https://kordis-jmk.cz/gtfs/gtfs.zip",
+      "enrich_osm_shapes": true,
       "smoke_test_stop": "Hlavni nadrazi",
       "db_filename": "region_cz_brno_jmk.db.gz"
     },

@@ -30,6 +30,14 @@ from typing import Any, BinaryIO, Iterator, Sequence
 
 from unidecode import unidecode
 
+try:
+    from scripts.osm_shapes_enricher import enrich_sqlite_shapes_from_osm
+except ImportError:
+    SCRIPT_DIR = Path(__file__).resolve().parent
+    if str(SCRIPT_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPT_DIR))
+    from osm_shapes_enricher import enrich_sqlite_shapes_from_osm  # type: ignore[no-redef]
+
 SCHEMA_VERSION = 1
 BATCH_SIZE = 20_000
 HASH_CHUNK_SIZE = 1024 * 1024  # 1 MiB
@@ -799,6 +807,11 @@ def build_gtfs_sqlite(
     region_id: str,
     timezone: str = "",
     output_gz_path: Path | None = None,
+    *,
+    enrich_osm_shapes: bool = False,
+    bbox: dict[str, float] | None = None,
+    overpass_urls: Sequence[str] | None = None,
+    osm_session: Any | None = None,
 ) -> BuildResult:
     """Build canonical schema_version = 1 SQLite DB (and optional .db.gz) from 1+ GTFS ZIPs.
 
@@ -864,6 +877,29 @@ def build_gtfs_sqlite(
                 counts["calendar_dates"] += _load_calendar_dates(zf, cur, id_prefix)
                 counts["shapes"] += _load_shapes(zf, cur, id_prefix)
                 counts["transfers"] += _load_transfers(zf, cur, id_prefix)
+
+        if enrich_osm_shapes and counts["shapes"] == 0:
+            if bbox is None:
+                logger.warning(
+                    "[%s] enrich_osm_shapes=True but bbox is None; skipping OSM shapes enrichment.",
+                    region_id,
+                )
+            else:
+                try:
+                    osm_summary = enrich_sqlite_shapes_from_osm(
+                        conn=conn,
+                        bbox=bbox,
+                        region_id=region_id,
+                        overpass_urls=overpass_urls,
+                        session=osm_session,
+                    )
+                    counts["shapes"] = osm_summary.shape_points_inserted
+                except Exception as exc:
+                    logger.warning(
+                        "[%s] Non-fatal OSM shapes enrichment failure (continuing with 0 shapes): %s",
+                        region_id,
+                        exc,
+                    )
 
         feed_info = _merge_feed_infos(feed_infos)
         resolved_tz = timezone or feed_info.get("agency_timezone", "")
@@ -947,6 +983,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-gz", type=Path, default=None, help="Optional output .db.gz path")
     parser.add_argument("--region-id", required=True, help="Region identifier (e.g. cz_brno_jmk)")
     parser.add_argument("--timezone", default="", help="IANA timezone (e.g. Europe/Prague)")
+    parser.add_argument(
+        "--enrich-osm-shapes",
+        action="store_true",
+        help="Enrich shapes from OpenStreetMap Overpass API when shapes.txt is empty",
+    )
+    parser.add_argument(
+        "--bbox",
+        nargs=4,
+        type=float,
+        metavar=("MIN_LAT", "MIN_LON", "MAX_LAT", "MAX_LON"),
+        default=None,
+        help="Bounding box for --enrich-osm-shapes",
+    )
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging")
     args = parser.parse_args(argv)
 
@@ -955,12 +1004,23 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(message)s",
     )
 
+    cli_bbox = None
+    if args.bbox is not None:
+        cli_bbox = {
+            "min_lat": args.bbox[0],
+            "min_lon": args.bbox[1],
+            "max_lat": args.bbox[2],
+            "max_lon": args.bbox[3],
+        }
+
     result = build_gtfs_sqlite(
         gtfs_zip_path=args.gtfs,
         output_db_path=args.out_db,
         region_id=args.region_id,
         timezone=args.timezone,
         output_gz_path=args.out_gz,
+        enrich_osm_shapes=args.enrich_osm_shapes,
+        bbox=cli_bbox,
     )
     summary = dataclasses.asdict(result)
     summary["db_path"] = str(result.db_path)
