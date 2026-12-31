@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
+### Fixed
+- **Brno & IDS JMK (`cz_brno_jmk`) GTFS source:** Switched `gtfs_url` in `config/regions.json` from the stale ArcGIS mirror (`379d2e9a7907460c8ca7fda1f3e84328`, lagging behind live exports) to the official KORDIS JMK static feed (`https://kordis-jmk.cz/gtfs/gtfs.zip`), ensuring sequential `trip_id` values match the live `https://kordis-jmk.cz/gtfs/gtfsReal.dat` GTFS-RT feed 1:1.
+
 ### Documentation
 - Updated `README.md` with the **Spojka** app name (`dev.spojka.transit`, `SomPanSveta/spojka-android`), full table of all 10 live CZ/SK regions, multi-ZIP `gtfs_urls` merging, and Android-compatible FTS4 documentation.
 
