@@ -82,7 +82,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          FILES=(out/*.db.gz)
+          FILES=(out/*.db.gz out/*_gtfs.zip)
           if [ -f out/manifest.json ]; then
             FILES+=(out/manifest.json)
           fi

@@ -28,8 +28,8 @@
       "country": "SK",
       "timezone": "Europe/Bratislava",
       "name": {
-        "cs": "Trenčín a Trenčínský kraj (SAD Trenčín / TSK)",
-        "sk": "Trenčín a Trenčiansky kraj (SAD Trenčín / TSK)"
+        "cs": "Trenčín a Trenčínský kraj (MHD Trenčín + SAD Trenčín)",
+        "sk": "Trenčín a Trenčiansky kraj (MHD Trenčín + SAD Trenčín)"
       },
       "bbox": {
         "min_lat": 48.47,
@@ -37,11 +37,19 @@
         "max_lat": 49.33,
         "max_lon": 18.82
       },
+      "generated_gtfs": [
+        {
+          "generator": "trencin_mhd_pdf_osm",
+          "pdf_url": "https://trencin.transdev.sk/wp-content/uploads/2026/12/Trencin-2027.pdf",
+          "osm_cache": "config/trencin_mhd_osm_cache.json.gz",
+          "artifact_filename": "mhd_trencin_gtfs.zip"
+        }
+      ],
       "gtfs_urls": [
         "https://transiq.xhyrom.dev/gtfs/sk/sad-trencin-as.zip"
       ],
-      "notes": "Ready for multi-ZIP gtfs_urls merge once a stable public MHD Trenčín (Transdev SK) GTFS feed is published.",
-      "smoke_test_stop": "Trencin",
+      "notes": "Multi-ZIP merge of deterministically generated MHD Trenčín GTFS (TD Transport Trencin-2027.pdf + OpenStreetMap stops & street shapes) and regional SAD Trenčín a.s.",
+      "smoke_test_stop": "Legionarska",
       "db_filename": "region_sk_trencin_tsk.db.gz"
     },
     {

@@ -32,7 +32,14 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from gtfs_to_sqlite import SCHEMA_VERSION, build_gtfs_sqlite  # noqa: E402
+from generate_trencin_mhd_gtfs import (  # noqa: E402
+    DEFAULT_PDF_URL as TRENCIN_DEFAULT_PDF_URL,
+    PDF_USER_AGENT,
+    generate_trencin_mhd_gtfs,
+)
 from validate_db import _parse_yyyymmdd, validate_database  # noqa: E402
+
+REPO_ROOT = SCRIPT_DIR.parent
 
 USER_AGENT = "SpojTransitDataPipeline/1.0 (+https://github.com/spoj-transit/transit-data-pipeline)"
 DOWNLOAD_CHUNK_SIZE = 256 * 1024  # 256 KiB
@@ -74,10 +81,11 @@ def head_check(
     url: str,
     session: requests.Session,
     timeout: int = 30,
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[str | None, str | None]:
     """Perform HTTP HEAD to fetch ETag and Last-Modified headers."""
     try:
-        resp = session.head(url, allow_redirects=True, timeout=timeout)
+        resp = session.head(url, headers=extra_headers, allow_redirects=True, timeout=timeout)
         if resp.status_code == 405:
             logger.info("HEAD not allowed (405) for %s; falling back to GET + SHA-256.", url)
             return None, None
@@ -130,10 +138,11 @@ def download_gtfs(
     dest_path: Path,
     session: requests.Session,
     timeout: int = 120,
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[str, str | None, str | None]:
-    """Stream-download GTFS ZIP to disk while computing SHA-256."""
+    """Stream-download file (GTFS ZIP or timetable PDF) to disk while computing SHA-256."""
     hasher = hashlib.sha256()
-    with session.get(url, stream=True, allow_redirects=True, timeout=timeout) as resp:
+    with session.get(url, headers=extra_headers, stream=True, allow_redirects=True, timeout=timeout) as resp:
         resp.raise_for_status()
         etag = _normalize_header(resp.headers.get("ETag"))
         last_mod = _normalize_header(resp.headers.get("Last-Modified"))
@@ -159,15 +168,16 @@ def _build_db_url(release_base_url: str, db_filename: str) -> str:
 
 
 def _get_region_gtfs_urls(region_cfg: dict[str, Any]) -> list[str]:
-    """Return list of GTFS ZIP URLs for a region (supports gtfs_url or gtfs_urls)."""
+    """Return list of GTFS ZIP URLs for a region (supports gtfs_url, gtfs_urls, or generated_gtfs)."""
+    has_generated = bool(region_cfg.get("generated_gtfs"))
     raw_urls = region_cfg.get("gtfs_urls")
     if raw_urls is not None:
-        if not isinstance(raw_urls, list) or not raw_urls:
+        if not isinstance(raw_urls, list) or (not raw_urls and not has_generated):
             raise ValueError(
                 f"Region {region_cfg.get('id')!r} has invalid 'gtfs_urls' (must be non-empty list)"
             )
         urls = [str(u).strip() for u in raw_urls if str(u).strip()]
-        if not urls:
+        if not urls and not has_generated:
             raise ValueError(
                 f"Region {region_cfg.get('id')!r} has empty 'gtfs_urls'"
             )
@@ -177,8 +187,11 @@ def _get_region_gtfs_urls(region_cfg: dict[str, Any]) -> list[str]:
     if single_url and str(single_url).strip():
         return [str(single_url).strip()]
 
+    if has_generated:
+        return []
+
     raise ValueError(
-        f"Region {region_cfg.get('id')!r} must specify 'gtfs_url' or 'gtfs_urls'"
+        f"Region {region_cfg.get('id')!r} must specify 'gtfs_url', 'gtfs_urls', or 'generated_gtfs'"
     )
 
 
@@ -216,6 +229,7 @@ def process_region(
     """Process a single region (1 or more GTFS feeds): Smart Skip -> download -> build -> validate -> fallback."""
     region_id = region_cfg["id"]
     gtfs_urls = _get_region_gtfs_urls(region_cfg)
+    generated_specs: list[dict[str, Any]] = list(region_cfg.get("generated_gtfs") or [])
     db_filename = region_cfg.get("db_filename") or f"region_{region_id}.db.gz"
     smoke_stop = region_cfg.get("smoke_test_stop")
     ref_date = reference_date or dt.datetime.now(dt.timezone.utc).date()
@@ -225,14 +239,24 @@ def process_region(
         prev_entry, prev_manifest_schema, region_allow_expired, ref_date
     )
 
-    # 1. HTTP HEAD Smart Skip (combined across all feed URLs)
-    head_etags: list[str | None] = [None] * len(gtfs_urls)
-    head_last_mods: list[str | None] = [None] * len(gtfs_urls)
+    total_sources = len(generated_specs) + len(gtfs_urls)
+
+    # 1. HTTP HEAD Smart Skip (combined across generated upstream PDFs + feed URLs)
+    head_etags: list[str | None] = [None] * total_sources
+    head_last_mods: list[str | None] = [None] * total_sources
     if can_skip and prev_entry is not None:
+        for g_idx, g_spec in enumerate(generated_specs):
+            pdf_url = str(g_spec.get("pdf_url") or TRENCIN_DEFAULT_PDF_URL)
+            etag, last_mod = head_check(
+                pdf_url, session, extra_headers={"User-Agent": PDF_USER_AGENT}
+            )
+            head_etags[g_idx] = etag
+            head_last_mods[g_idx] = last_mod
         for idx, url in enumerate(gtfs_urls):
+            slot = len(generated_specs) + idx
             etag, last_mod = head_check(url, session)
-            head_etags[idx] = etag
-            head_last_mods[idx] = last_mod
+            head_etags[slot] = etag
+            head_last_mods[slot] = last_mod
         combined_head_etag = _combine_optional_headers(head_etags)
         combined_head_last_mod = _combine_optional_headers(head_last_mods)
         if is_unchanged_by_headers(prev_entry, combined_head_etag, combined_head_last_mod):
@@ -244,7 +268,7 @@ def process_region(
             )
             return dict(prev_entry), "skipped_head"
 
-    # 2. Download + Build + Validate inside isolated temp directory
+    # 2. Download / Generate + Build + Validate inside isolated temp directory
     with tempfile.TemporaryDirectory(prefix=f"gtfs_build_{region_id}_") as tmp_str:
         tmp_dir = Path(tmp_str)
         db_path = tmp_dir / f"region_{region_id}.db"
@@ -254,9 +278,48 @@ def process_region(
         feed_sha256s: list[str] = []
         eff_etags: list[str | None] = []
         eff_last_mods: list[str | None] = []
+        generated_artifacts: list[tuple[Path, str]] = []
+
+        for g_idx, g_spec in enumerate(generated_specs):
+            gen_type = str(g_spec.get("generator") or "").strip()
+            if gen_type != "trencin_mhd_pdf_osm":
+                raise ValueError(f"[{region_id}] Unknown GTFS generator: {gen_type!r}")
+            pdf_url = str(g_spec.get("pdf_url") or TRENCIN_DEFAULT_PDF_URL)
+            pdf_tmp = tmp_dir / f"gen_{g_idx}_source.pdf"
+            gen_zip = tmp_dir / f"gen_{g_idx}.zip"
+            raw_cache = g_spec.get("osm_cache")
+            osm_cache = (REPO_ROOT / str(raw_cache)) if raw_cache else None
+            try:
+                pdf_sha256, get_etag, get_last_mod = download_gtfs(
+                    pdf_url,
+                    pdf_tmp,
+                    session,
+                    extra_headers={"User-Agent": PDF_USER_AGENT, "Accept": "application/pdf,*/*"},
+                )
+                generate_trencin_mhd_gtfs(
+                    output_zip_path=gen_zip,
+                    pdf_path=pdf_tmp,
+                    pdf_url=pdf_url,
+                    osm_cache_path=osm_cache,
+                )
+            except Exception as exc:
+                logger.error("[%s] Generated GTFS build failed (%s): %s", region_id, gen_type, exc)
+                if prev_entry is not None:
+                    logger.warning("[%s] Falling back to previous manifest entry.", region_id)
+                    return dict(prev_entry), "fallback_previous"
+                return None, "failed_no_previous"
+
+            zip_paths.append(gen_zip)
+            feed_sha256s.append(pdf_sha256)
+            eff_etags.append(get_etag or head_etags[g_idx])
+            eff_last_mods.append(get_last_mod or head_last_mods[g_idx])
+            artifact_name = str(g_spec.get("artifact_filename") or "").strip()
+            if artifact_name:
+                generated_artifacts.append((gen_zip, artifact_name))
 
         for idx, url in enumerate(gtfs_urls):
-            zname = f"{region_id}.zip" if len(gtfs_urls) == 1 else f"{region_id}_{idx}.zip"
+            slot = len(generated_specs) + idx
+            zname = f"{region_id}.zip" if total_sources == 1 else f"{region_id}_{slot}.zip"
             zip_path = tmp_dir / zname
             try:
                 sha256, get_etag, get_last_mod = download_gtfs(url, zip_path, session)
@@ -269,8 +332,8 @@ def process_region(
 
             zip_paths.append(zip_path)
             feed_sha256s.append(sha256)
-            eff_etags.append(get_etag or head_etags[idx])
-            eff_last_mods.append(get_last_mod or head_last_mods[idx])
+            eff_etags.append(get_etag or head_etags[slot])
+            eff_last_mods.append(get_last_mod or head_last_mods[slot])
 
         source_sha256 = _combine_sha256_digests(feed_sha256s)
         effective_etag = _combine_optional_headers(eff_etags)
@@ -328,12 +391,18 @@ def process_region(
                 return dict(prev_entry), "fallback_previous"
             return None, "failed_no_previous"
 
-        # 6. Atomically promote .db.gz to out_dir
+        # 6. Atomically promote .db.gz (and any generated standalone GTFS ZIPs) to out_dir
         out_dir.mkdir(parents=True, exist_ok=True)
         final_gz_path = out_dir / db_filename
         staging_gz_path = out_dir / f".{db_filename}.tmp"
         shutil.copy2(gz_path, staging_gz_path)
         os.replace(staging_gz_path, final_gz_path)
+
+        for src_gen_zip, artifact_name in generated_artifacts:
+            final_art = out_dir / artifact_name
+            staging_art = out_dir / f".{artifact_name}.tmp"
+            shutil.copy2(src_gen_zip, staging_art)
+            os.replace(staging_art, final_art)
 
         version_str = _make_version_string(
             build_result.feed_version, build_result.valid_from, source_sha256

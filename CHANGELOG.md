@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
+### Added
+- **Deterministic MHD Trenčín PDF + OpenStreetMap → GTFS Generator (`scripts/generate_trencin_mhd_gtfs.py`, `config/trencin_mhd_osm_cache.json.gz`):**
+  - Parses the official vector timetable book `Trencin-2027.pdf` (`13.12.2026 – 11.12.2027`) published by TD Transport, s. r. o. (Transdev Slovensko) using PyMuPDF exact span coordinates, dynamic `"Zoznam zastávok"` table segmentation (single, vertically stacked, side-by-side `"opačný smer"`, and `"TČ"` tariff-column tables), and `TimeTable_nove_SK` glyph legend extraction.
+  - Evaluates all 13 Slovak service calendar combinations (`X`, `+`, `1..7`, `ba`, `fb`, `fc`, `fd`, `fe`, `ff`, `ec`, `ed`, `ee`, `eg`, `eh`, `ei`), statutory Slovak public holidays (`dni pracovného pokoja`), school vacations, year-end special schedules (`23.12. – 8.1.`), transfer-hub `prích`/`odch` dwell merging, request-stop flags (`D`), wheelchair accessibility (`H`), and post-midnight (`>= 24:00:00`) trip rollovers across all **24 MHD Trenčín lines** (`1, 2, 3, 4, 6, 7, 8, 11, 16, 23, 24, 25, P5, P6, P7, A–F, N1–N3`), **90 active stops**, **1,409 trips**, and **21,477 `stop_times`**.
+  - Resolves all stop coordinates from OpenStreetMap via Overpass API and builds street-accurate `shapes.txt` (`34,726` points across `1,405 / 1,409` trips = `99.7%`) by combining verified `<= 98 m` OSM bus route relations with a deterministic Dijkstra road-network bus router over Trenčín's OSM highway graph.
+  - Verified against the official **MobilityData `gtfs-validator` v9.0.1 CLI** with **0 errors** (`"errors": []`) and **0 structural/speed/shape/calendar warnings**.
+- **Declarative `generated_gtfs` Pipeline Support (`scripts/build_pipeline.py`, `config/regions.json`, `.github/workflows/build-gtfs.yml`):**
+  - `sk_trencin_tsk` now automatically generates `out/mhd_trencin_gtfs.zip`, publishes it as a standalone downloadable GTFS asset in the rolling `data-v1` GitHub Release, and merges it with regional `sad-trencin-as.zip` into `region_sk_trencin_tsk.db.gz` with combined PDF + ZIP `ETag` / `Last-Modified` / SHA-256 Smart Skip.
+- **MHD Trenčín Generator Test Suite (`tests/test_trencin_mhd_gtfs.py`):** Added 6 unit and integration tests covering Slovak mixed-case route title formatting, statutory holiday & year-end calendar evaluation, `calendar_dates`-only irregular services, OSM stop resolution, and OSM road-network shape routing (47 total pytest tests).
+
 ## [0.4.0] - 2026-12-31
 
 ### Added

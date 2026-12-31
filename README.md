@@ -9,7 +9,7 @@ All 10 regions are built automatically and served from the rolling `data-v1` rel
 | Region ID | Country | Coverage | Source Type |
 | :--- | :---: | :--- | :--- |
 | `cz_brno_jmk` | CZ | Brno a Jihomoravský kraj (IDS JMK / DPMB) | Single GTFS ZIP |
-| `sk_trencin_tsk` | SK | Trenčín a Trenčiansky kraj (SAD Trenčín / TSK) | `gtfs_urls` (multi-ZIP ready) |
+| `sk_trencin_tsk` | SK | Trenčín a Trenčiansky kraj (MHD Trenčín + SAD Trenčín) | Multi-ZIP merge (`Trencin-2027.pdf` + OSM generator + `sad-trencin-as`) |
 | `cz_praha_pid` | CZ | Praha a Středočeský kraj (PID) | Single GTFS ZIP |
 | `cz_national_rail` | CZ | Česká republika — vlaky (SŽ / CZPTT) | Single GTFS ZIP |
 | `cz_national_bus` | CZ | Česká republika — celostátní autobusy (CIS JŘ / JDF) | Single GTFS ZIP |
