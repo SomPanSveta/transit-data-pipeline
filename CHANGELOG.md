@@ -5,6 +5,19 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2027-01-01
+
+### Added
+- **Cross-Feed Pedestrian Transfer Generation (`scripts/gtfs_to_sqlite.py`):**
+  - Multi-ZIP regional builds (e.g. `sk_trencin_tsk`, `sk_presov_psk`, `sk_bratislava_idsbk`, `sk_kosice_ksk`, `sk_zilina_zsk`, `sk_banska_bystrica_bbsk`, `sk_nitra_nsk`, `sk_trnava_ttsk`) now automatically generate bidirectional `transfers` (`transfer_type = 2`, realistic walking time) between stops from different carriers within `<= 200 m`, enabling seamless MHD ↔ regional bus routing in RAPTOR.
+- **Stop Name / Headsign Cleanup & Missing Headsign Backfill (`scripts/gtfs_to_sqlite.py`):**
+  - Added deterministic `clean_display_name()` normalization (fixing missing spaces after commas like `Praha,Obora` → `Praha, Obora`, stray spaces before commas, and double spaces).
+  - Automatically backfills empty `trip_headsign` values from each trip's terminal stop name.
+- **Expanded OSM Route Shapes Enrichment (`config/regions.json`):**
+  - Enabled `"enrich_osm_shapes": true` for **`cz_plzen_pmdp`** (Plzeň trams, trolleybuses, buses) and **`sk_national_rail`** (Slovak railway tracks).
+- **Data Quality Metrics & Coordinate Sanity Guard (`scripts/validate_db.py`, `tests/test_pipeline.py`):**
+  - Added `stats.quality` (`valid_coords_pct`, `headsign_coverage_pct`, `shapes_coverage_pct`, `transfers_count`) and a `>= 90%` valid CZ/SK coordinate safety gate to prevent corrupt upstream feeds from overwriting healthy `data-v1` databases.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

@@ -126,6 +126,7 @@
         "max_lon": 22.57
       },
       "gtfs_url": "https://transiq.xhyrom.dev/gtfs/sk/zssk.zip",
+      "enrich_osm_shapes": true,
       "allow_expired": true,
       "smoke_test_stop": "Bratislava",
       "db_filename": "region_sk_national_rail.db.gz"
@@ -258,6 +259,7 @@
         "max_lon": 13.54
       },
       "gtfs_url": "https://jizdnirady.pmdp.cz/jr/gtfs",
+      "enrich_osm_shapes": true,
       "smoke_test_stop": "Hlavni nadrazi",
       "db_filename": "region_cz_plzen_pmdp.db.gz"
     },

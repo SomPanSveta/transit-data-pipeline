@@ -1037,4 +1037,77 @@ def test_pipeline_per_region_allow_expired(tmp_path: Path) -> None:
     assert statuses2 == {"sk_national_rail": "skipped_head"}
 
 
+def test_data_quality_cleanup_headsign_backfill_and_cross_feed_transfers(tmp_path: Path) -> None:
+    from scripts.gtfs_to_sqlite import clean_display_name
+
+    assert clean_display_name("Praha,Obora   Hvězda") == "Praha, Obora Hvězda"
+    assert clean_display_name("Brno , hlavní") == "Brno, hlavní"
+    assert clean_display_name("Linka 1,5") == "Linka 1,5"
+
+    # Feed 0: stop A at (48.8945, 18.0444) with missing trip_headsign
+    f0 = sample_cz_sk_gtfs_files()
+    f0["stops.txt"] = (
+        "stop_id,stop_name,stop_lat,stop_lon,location_type\n"
+        'S1,"Trenčín,aut. st.",48.89450,18.04440,0\n'
+        'S2,"Trenčín ,  žel. st.",48.89900,18.05300,0\n'
+    )
+    f0["trips.txt"] = (
+        "route_id,service_id,trip_id,trip_headsign,direction_id\n"
+        "R1,SVC_WK,T1,,0\n"
+    )
+    f0["stop_times.txt"] = (
+        "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+        "T1,08:00:00,08:00:00,S1,1\n"
+        "T1,08:10:00,08:10:00,S2,2\n"
+    )
+    f0["transfers.txt"] = "from_stop_id,to_stop_id,transfer_type,min_transfer_time\n"
+
+    # Feed 1: stop B ~55m from S1 (should link) and stop C ~1.5km away (should not link)
+    f1 = sample_cz_sk_gtfs_files()
+    f1["stops.txt"] = (
+        "stop_id,stop_name,stop_lat,stop_lon,location_type\n"
+        "B1,Autobusová stanica,48.89490,18.04480,0\n"
+        "B2,Sihoť IV,48.91000,18.06000,0\n"
+    )
+    f1["trips.txt"] = (
+        "route_id,service_id,trip_id,trip_headsign,direction_id\n"
+        "R1,SVC_WK,T2,Sihoť IV,0\n"
+    )
+    f1["stop_times.txt"] = (
+        "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+        "T2,08:15:00,08:15:00,B1,1\n"
+        "T2,08:25:00,08:25:00,B2,2\n"
+    )
+    f1["transfers.txt"] = "from_stop_id,to_stop_id,transfer_type,min_transfer_time\n"
+
+    z0 = make_gtfs_zip(tmp_path / "f0.zip", f0)
+    z1 = make_gtfs_zip(tmp_path / "f1.zip", f1)
+    db_path = tmp_path / "merged.db"
+
+    res = build_gtfs_sqlite([z0, z1], db_path, region_id="sk_test_merge", timezone="Europe/Bratislava")
+    assert res.counts["transfers"] >= 2
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        s1_name = conn.execute("SELECT stop_name FROM stops WHERE stop_id = 'f0_S1'").fetchone()[0]
+        assert s1_name == "Trenčín, aut. st."
+        t1_headsign = conn.execute("SELECT trip_headsign FROM trips WHERE trip_id = 'f0_T1'").fetchone()[0]
+        assert t1_headsign == "Trenčín, žel. st."
+        xfers = conn.execute(
+            "SELECT from_stop_id, to_stop_id, transfer_type, min_transfer_time FROM transfers"
+        ).fetchall()
+        pairs = {(r[0], r[1]) for r in xfers}
+        assert ("f0_S1", "f1_B1") in pairs
+        assert ("f1_B1", "f0_S1") in pairs
+        assert ("f0_S1", "f1_B2") not in pairs
+    finally:
+        conn.close()
+
+    val = validate_database(db_path, smoke_test_stop="Trencin", reference_date=dt.date(2027, 1, 1))
+    assert val.ok, val.errors
+    assert val.stats["quality"]["valid_coords_pct"] == 100.0
+    assert val.stats["quality"]["headsign_coverage_pct"] == 100.0
+
+
+
 

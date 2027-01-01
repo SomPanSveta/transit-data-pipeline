@@ -172,6 +172,41 @@ def _validate_sqlite_file(
         if counts["calendar"] == 0 and counts["calendar_dates"] == 0:
             errors.append("Both 'calendar' and 'calendar_dates' are empty; no active services")
 
+        # 5b. Data quality metrics & coordinate sanity guard
+        valid_coords = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM stops
+                WHERE stop_lat BETWEEN 45.0 AND 54.0
+                  AND stop_lon BETWEEN 10.0 AND 25.0
+                """
+            ).fetchone()[0]
+        )
+        valid_coords_pct = round(100.0 * valid_coords / max(1, counts["stops"]), 2)
+        non_empty_headsigns = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM trips WHERE trip_headsign IS NOT NULL AND TRIM(trip_headsign) != ''"
+            ).fetchone()[0]
+        )
+        headsign_coverage_pct = round(100.0 * non_empty_headsigns / max(1, counts["trips"]), 2)
+        trips_with_shape = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM trips WHERE shape_id IS NOT NULL AND TRIM(shape_id) != ''"
+            ).fetchone()[0]
+        ) if counts["shapes"] > 0 else 0
+        shapes_coverage_pct = round(100.0 * trips_with_shape / max(1, counts["trips"]), 2)
+        stats["quality"] = {
+            "valid_coords_pct": valid_coords_pct,
+            "headsign_coverage_pct": headsign_coverage_pct,
+            "shapes_coverage_pct": shapes_coverage_pct,
+            "transfers_count": counts["transfers"],
+        }
+        if valid_coords_pct < 90.0:
+            errors.append(
+                f"Too many invalid/out-of-bounds stop coordinates: only {valid_coords_pct}% valid "
+                f"({valid_coords}/{counts['stops']})"
+            )
+
         # 6. feed_meta & validity checks
         meta = dict(conn.execute("SELECT key, value FROM feed_meta;").fetchall())
         stats["feed_meta"] = meta

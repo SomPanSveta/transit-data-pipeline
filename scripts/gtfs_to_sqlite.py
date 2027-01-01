@@ -20,7 +20,9 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -200,11 +202,28 @@ def normalize_ascii(text: str) -> str:
     return " ".join(ascii_text.split())
 
 
+_COMMA_NO_SPACE_RE = re.compile(r",(?=\S)(?<!\d,\d)")
+_SPACE_BEFORE_COMMA_RE = re.compile(r"\s+,")
+_MULTI_SPACE_RE = re.compile(r"\s+")
+
+
 def clean_str(value: str | None) -> str | None:
     if value is None:
         return None
     stripped = value.strip()
     return stripped if stripped else None
+
+
+def clean_display_name(value: str | None) -> str | None:
+    """Clean human-facing stop/headsign names (collapse whitespace, fix comma spacing)."""
+    cleaned = clean_str(value)
+    if cleaned is None:
+        return None
+    # Fix "Praha,Obora" -> "Praha, Obora" (avoiding decimal numbers like "1,5")
+    fixed = re.sub(r"(?<!\d),(?=[^\s\d])", ", ", cleaned)
+    fixed = _SPACE_BEFORE_COMMA_RE.sub(",", fixed)
+    fixed = _MULTI_SPACE_RE.sub(" ", fixed).strip()
+    return fixed if fixed else None
 
 
 def parse_int(value: str | None, default: int = 0) -> int:
@@ -342,7 +361,7 @@ def _load_stops(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "") -
     skipped = 0
     for row in iter_csv_rows(zf, "stops.txt"):
         stop_id = clean_str(row.get("stop_id"))
-        stop_name = clean_str(row.get("stop_name"))
+        stop_name = clean_display_name(row.get("stop_name"))
         if not stop_id or not stop_name:
             skipped += 1
             continue
@@ -432,7 +451,7 @@ def _load_trips(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "") -
                 _prefix_id(trip_id, id_prefix),
                 _prefix_id(route_id, id_prefix),
                 _prefix_id(service_id, id_prefix),
-                clean_str(row.get("trip_headsign")),
+                clean_display_name(row.get("trip_headsign")),
                 parse_int(row.get("direction_id"), 0),
                 _prefix_id(clean_str(row.get("block_id")), id_prefix),
                 _prefix_id(clean_str(row.get("shape_id")), id_prefix),
@@ -629,6 +648,114 @@ def _load_transfers(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "
     if skipped:
         logger.warning("Skipped %d malformed rows in transfers.txt", skipped)
     return total
+
+
+def _backfill_missing_headsigns(cur: sqlite3.Cursor) -> int:
+    """Fill missing/blank trip_headsign values from each trip's final stop_name."""
+    cur.execute(
+        """
+        UPDATE trips
+        SET trip_headsign = (
+            SELECT s.stop_name
+            FROM stop_times st
+            JOIN stops s ON s.stop_id = st.stop_id
+            WHERE st.trip_id = trips.trip_id
+            ORDER BY st.stop_sequence DESC
+            LIMIT 1
+        )
+        WHERE trip_headsign IS NULL OR TRIM(trip_headsign) = ''
+        """
+    )
+    updated = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+    if updated:
+        logger.info("Backfilled %d missing trip_headsign values from terminal stops", updated)
+    return updated
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6_371_000.0
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
+    return 2.0 * r * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _feed_prefix_of(stop_id: str) -> str:
+    idx = stop_id.find("_")
+    return stop_id[: idx + 1] if idx > 0 and stop_id.startswith("f") else ""
+
+
+def _generate_cross_feed_transfers(
+    cur: sqlite3.Cursor,
+    max_distance_m: float = 200.0,
+    max_neighbors_per_stop: int = 5,
+) -> int:
+    """Generate bidirectional walking transfers between nearby stops from different feeds."""
+    rows = cur.execute(
+        """
+        SELECT stop_id, stop_lat, stop_lon
+        FROM stops
+        WHERE location_type = 0 AND (stop_lat != 0.0 OR stop_lon != 0.0)
+        """
+    ).fetchall()
+    if not rows:
+        return 0
+
+    cell_lat = 0.002  # ~222 m
+    cell_lon = 0.003  # ~220 m at 49N
+    grid: dict[tuple[int, int], list[tuple[str, str, float, float]]] = {}
+    stops_with_prefix: list[tuple[str, str, float, float]] = []
+    for stop_id, lat, lon in rows:
+        prefix = _feed_prefix_of(stop_id)
+        if not prefix:
+            continue
+        item = (stop_id, prefix, float(lat), float(lon))
+        stops_with_prefix.append(item)
+        key = (int(math.floor(lat / cell_lat)), int(math.floor(lon / cell_lon)))
+        grid.setdefault(key, []).append(item)
+
+    if len(grid) == 0:
+        return 0
+
+    to_insert: list[tuple[str, str, int, int]] = []
+    for stop_id, prefix, lat, lon in stops_with_prefix:
+        gx = int(math.floor(lat / cell_lat))
+        gy = int(math.floor(lon / cell_lon))
+        neighbors: list[tuple[float, str]] = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for other_id, other_prefix, olat, olon in grid.get((gx + dx, gy + dy), ()):
+                    if other_prefix == prefix:
+                        continue
+                    dist = _haversine_m(lat, lon, olat, olon)
+                    if dist <= max_distance_m:
+                        neighbors.append((dist, other_id))
+        if not neighbors:
+            continue
+        neighbors.sort(key=lambda item: item[0])
+        for dist, other_id in neighbors[:max_neighbors_per_stop]:
+            walk_sec = max(60, int(round(dist / 1.15)) + 30)
+            to_insert.append((stop_id, other_id, 2, walk_sec))
+
+    if not to_insert:
+        return 0
+
+    before = cur.execute("SELECT COUNT(*) FROM transfers").fetchone()[0]
+    cur.executemany(
+        """
+        INSERT OR IGNORE INTO transfers (
+            from_stop_id, to_stop_id, transfer_type, min_transfer_time
+        ) VALUES (?, ?, ?, ?)
+        """,
+        to_insert,
+    )
+    after = cur.execute("SELECT COUNT(*) FROM transfers").fetchone()[0]
+    inserted = max(0, int(after) - int(before))
+    if inserted:
+        logger.info("Generated %d cross-feed pedestrian transfers (<= %.0fm)", inserted, max_distance_m)
+    return inserted
 
 
 def _extract_feed_info(zf: zipfile.ZipFile) -> dict[str, str]:
@@ -877,6 +1004,11 @@ def build_gtfs_sqlite(
                 counts["calendar_dates"] += _load_calendar_dates(zf, cur, id_prefix)
                 counts["shapes"] += _load_shapes(zf, cur, id_prefix)
                 counts["transfers"] += _load_transfers(zf, cur, id_prefix)
+
+        # Data quality post-processing: backfill missing headsigns & connect multi-feed stops
+        _backfill_missing_headsigns(cur)
+        if multi_feed:
+            counts["transfers"] += _generate_cross_feed_transfers(cur)
 
         if enrich_osm_shapes and counts["shapes"] == 0:
             if bbox is None:
