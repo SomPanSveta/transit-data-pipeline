@@ -202,7 +202,6 @@ def normalize_ascii(text: str) -> str:
     return " ".join(ascii_text.split())
 
 
-_COMMA_NO_SPACE_RE = re.compile(r",(?=\S)(?<!\d,\d)")
 _SPACE_BEFORE_COMMA_RE = re.compile(r"\s+,")
 _MULTI_SPACE_RE = re.compile(r"\s+")
 
