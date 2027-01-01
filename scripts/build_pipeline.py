@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime as dt
+import gzip
 import hashlib
 import json
 import logging
@@ -342,6 +343,28 @@ def _read_response_text(resp: Any) -> str:
     return chunks.decode("utf-8", errors="replace")
 
 
+def _single_file_headers(src_url: str, accept: str) -> dict[str, str]:
+    headers = browser_headers(accept)
+    if "mhdmt.sk" in src_url.lower():
+        headers["Referer"] = "https://www.dpmmartin.sk/"
+    return headers
+
+
+def _copy_fallback_snapshot(fallback_path: Path, dest_path: Path) -> str:
+    """Copy (gunzipping if .gz) a committed fallback snapshot into dest_path, returning SHA-256."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    hasher = hashlib.sha256()
+    opener = gzip.open if fallback_path.suffix.lower() == ".gz" else open
+    with opener(fallback_path, "rb") as src_fh, dest_path.open("wb") as dst_fh:
+        while True:
+            chunk = src_fh.read(DOWNLOAD_CHUNK_SIZE)
+            if not chunk:
+                break
+            hasher.update(chunk)
+            dst_fh.write(chunk)
+    return hasher.hexdigest()
+
+
 def _discover_index_pdf_urls(
     index_url: str,
     discover_fn: Callable[[str, str], list[str]],
@@ -411,7 +434,9 @@ def process_region(
             ).strip()
             if spec.kind == "single_file":
                 etag, last_mod = head_check(
-                    src_url, session, extra_headers=browser_headers(spec.accept)
+                    src_url,
+                    session,
+                    extra_headers=_single_file_headers(src_url, spec.accept),
                 )
                 head_etags[g_idx] = etag
                 head_last_mods[g_idx] = last_mod
@@ -484,12 +509,29 @@ def process_region(
             try:
                 if spec.kind == "single_file":
                     src_tmp = tmp_dir / f"gen_{g_idx}_source{spec.file_ext}"
-                    src_sha256, get_etag, get_last_mod = download_gtfs(
-                        src_url,
-                        src_tmp,
-                        session,
-                        extra_headers=browser_headers(spec.accept),
-                    )
+                    try:
+                        src_sha256, get_etag, get_last_mod = download_gtfs(
+                            src_url,
+                            src_tmp,
+                            session,
+                            extra_headers=_single_file_headers(src_url, spec.accept),
+                        )
+                    except requests.RequestException as exc:
+                        fallback_rel = str(g_spec.get("fallback_source_path") or "").strip()
+                        fallback_path = (REPO_ROOT / fallback_rel) if fallback_rel else None
+                        if fallback_path is not None and fallback_path.exists():
+                            logger.warning(
+                                "[%s] Live fetch failed for %s (%s); using committed snapshot %s.",
+                                region_id,
+                                src_url,
+                                exc,
+                                fallback_path,
+                            )
+                            src_sha256 = _copy_fallback_snapshot(fallback_path, src_tmp)
+                            get_etag = None
+                            get_last_mod = None
+                        else:
+                            raise
                     feed_sha256s.append(src_sha256)
                     eff_etags.append(get_etag or head_etags[g_idx])
                     eff_last_mods.append(get_last_mod or head_last_mods[g_idx])
@@ -595,6 +637,7 @@ def process_region(
 
         # 3b. Run local GTFS generators from downloaded inputs (zero double-downloads)
         zip_paths: list[Path] = []
+        generated_artifacts: list[tuple[Path, str]] = []
         for g_idx, g_spec, spec, src_url, local_input, gen_zip in pending_generators:
             gen_type = str(g_spec.get("generator") or "").strip()
             gen_fn = _resolve_spec_callable(spec.fn, spec.fn_name)
@@ -621,11 +664,7 @@ def process_region(
             zip_paths.append(gen_zip)
             artifact_name = str(g_spec.get("artifact_filename") or "").strip()
             if artifact_name:
-                out_dir.mkdir(parents=True, exist_ok=True)
-                final_art = out_dir / artifact_name
-                staging_art = out_dir / f".{artifact_name}.tmp"
-                shutil.copy2(gen_zip, staging_art)
-                os.replace(staging_art, final_art)
+                generated_artifacts.append((gen_zip, artifact_name))
 
         zip_paths.extend(regional_zip_paths)
 
@@ -664,12 +703,18 @@ def process_region(
                 return dict(prev_entry), "fallback_previous"
             return None, "failed_no_previous"
 
-        # 6. Atomically promote .db.gz to out_dir
+        # 6. Atomically promote .db.gz and generated standalone GTFS ZIPs after validation passes
         out_dir.mkdir(parents=True, exist_ok=True)
         final_gz_path = out_dir / db_filename
         staging_gz_path = out_dir / f".{db_filename}.tmp"
         shutil.copy2(gz_path, staging_gz_path)
         os.replace(staging_gz_path, final_gz_path)
+
+        for src_gen_zip, artifact_name in generated_artifacts:
+            final_art = out_dir / artifact_name
+            staging_art = out_dir / f".{artifact_name}.tmp"
+            shutil.copy2(src_gen_zip, staging_art)
+            os.replace(staging_art, final_art)
 
         version_str = _make_version_string(
             build_result.feed_version, build_result.valid_from, source_sha256

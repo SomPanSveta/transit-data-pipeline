@@ -1147,6 +1147,18 @@ def test_regions_json_six_slovak_mhd_generated_gtfs() -> None:
         assert entry["artifact_filename"] == artifact
         assert reg.get("min_valid_coords_pct") == min_coords
 
+    # Verify Martin fallback_source_path snapshot & Košice min_valid_coords_pct
+    martin_gen = by_id["sk_zilina_zsk"]["generated_gtfs"][0]
+    fallback_rel = martin_gen.get("fallback_source_path")
+    assert fallback_rel == "config/martin_mhd_timetables.json.gz"
+    fallback_path = repo_root / fallback_rel
+    assert fallback_path.exists()
+    with gzip.open(fallback_path, "rb") as fh:
+        snap_data = json.loads(fh.read().decode("utf-8"))
+    assert snap_data.get("version") and isinstance(snap_data.get("links"), dict)
+    assert len(snap_data["links"]) >= 25
+    assert by_id["sk_kosice_ksk"].get("min_valid_coords_pct") == 80.0
+
 
 def test_pipeline_generated_gtfs_multi_pdf_registry_smart_skip_and_waf_headers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1381,6 +1393,227 @@ def test_validate_db_min_valid_coords_pct_thresholds(tmp_path: Path) -> None:
     assert res_nitra.ok, res_nitra.errors
     assert res_nitra.stats["quality"]["min_valid_coords_pct"] == 80.0
     assert any("below 90%" in w for w in res_nitra.warnings)
+
+
+def test_pipeline_single_file_fallback_snapshot_and_martin_referer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scripts.build_pipeline as bp
+    from scripts.mhd_gtfs_common import PDF_USER_AGENT
+
+    monkeypatch.setattr(bp, "REPO_ROOT", tmp_path)
+    snap_raw = json.dumps({"version": "2026-12-14 22:08:52", "links": {"1": {}}}).encode("utf-8")
+    snap_gz = tmp_path / "config" / "martin_snap.json.gz"
+    snap_gz.parent.mkdir(parents=True, exist_ok=True)
+    snap_gz.write_bytes(gzip.compress(snap_raw))
+    snap_sha = hashlib.sha256(snap_raw).hexdigest()
+
+    cfg = {
+        "schema_version": 1,
+        "release_tag": "data-v1",
+        "regions": [
+            {
+                "id": "sk_zilina_zsk",
+                "enabled": True,
+                "country": "SK",
+                "timezone": "Europe/Bratislava",
+                "name": {"cs": "Žilina + Martin", "sk": "Žilina + Martin"},
+                "bbox": {"min_lat": 48.05, "min_lon": 18.40, "max_lat": 49.59, "max_lon": 20.06},
+                "generated_gtfs": [
+                    {
+                        "generator": "martin_mhd_json_osm",
+                        "source_url": "https://mhdmt.sk/uploads/timetables.json",
+                        "fallback_source_path": "config/martin_snap.json.gz",
+                        "artifact_filename": "mhd_martin_gtfs.zip",
+                    }
+                ],
+                "gtfs_urls": ["https://example.test/sad-zilina.zip"],
+                "smoke_test_stop": "sihot",
+                "db_filename": "region_sk_zilina_zsk.db.gz",
+            }
+        ],
+    }
+    cfg_path = tmp_path / "regions_martin.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    regional_zip_bytes = make_gtfs_zip(tmp_path / "reg.zip", sample_cz_sk_gtfs_files()).read_bytes()
+    regional_sha = hashlib.sha256(regional_zip_bytes).hexdigest()
+    mhd_zip_bytes = make_gtfs_zip(tmp_path / "mhd.zip", _sample_second_feed_colliding_ids()).read_bytes()
+
+    gen_calls: list[bytes] = []
+
+    def fake_gen_martin(*, output_zip_path: Path, source_path: Path, source_url: str, **_kw: Any) -> dict[str, Any]:
+        gen_calls.append(source_path.read_bytes())
+        assert source_url == "https://mhdmt.sk/uploads/timetables.json"
+        output_zip_path.write_bytes(mhd_zip_bytes)
+        return {"output_zip": str(output_zip_path)}
+
+    monkeypatch.setattr(bp, "generate_martin_mhd_gtfs", fake_gen_martin)
+
+    ref_date = dt.date(2026, 6, 1)
+    expected_combined_sha = bp._combine_sha256_digests([snap_sha, regional_sha])
+
+    # Run 1: mhdmt.sk returns HTTP 403 -> falls back to gzipped snapshot with identical SHA-256
+    recorded_gets: list[tuple[str, dict[str, str] | None]] = []
+
+    def s1_get(url: str, **kw: Any) -> FakeResponse:
+        recorded_gets.append((url, kw.get("headers")))
+        if "mhdmt.sk" in url:
+            return FakeResponse(status_code=403)
+        return FakeResponse(headers={"ETag": '"zil-v1"'}, body=regional_zip_bytes)
+
+    s1 = MagicMock(spec=requests.Session)
+    s1.headers = {}
+    s1.get.side_effect = s1_get
+
+    out1 = tmp_path / "out1"
+    manifest1, statuses1, code1 = run_pipeline(
+        config_path=cfg_path,
+        out_dir=out1,
+        reference_date=ref_date,
+        session=s1,
+    )
+    assert code1 == 0
+    assert statuses1 == {"sk_zilina_zsk": "rebuilt"}
+    assert len(gen_calls) == 1
+    assert gen_calls[0] == snap_raw
+    assert (out1 / "mhd_martin_gtfs.zip").read_bytes() == mhd_zip_bytes
+    assert manifest1["regions"]["sk_zilina_zsk"]["source_sha256"] == expected_combined_sha
+
+    mhdmt_gets = [h for u, h in recorded_gets if "mhdmt.sk" in u]
+    assert len(mhdmt_gets) == 1
+    assert mhdmt_gets[0] is not None
+    assert mhdmt_gets[0]["Referer"] == "https://www.dpmmartin.sk/"
+    assert mhdmt_gets[0]["User-Agent"] == PDF_USER_AGENT
+    assert "application/json" in mhdmt_gets[0]["Accept"]
+
+    # Run 2: HEAD 403 + GET 403 -> snapshot fallback yields identical source_sha256 -> skipped_sha256
+    recorded_heads: list[tuple[str, dict[str, str] | None]] = []
+
+    def s2_head(url: str, **kw: Any) -> FakeResponse:
+        recorded_heads.append((url, kw.get("headers")))
+        if "mhdmt.sk" in url:
+            return FakeResponse(status_code=403)
+        return FakeResponse(headers={"ETag": '"zil-v2"'})
+
+    s2 = MagicMock(spec=requests.Session)
+    s2.headers = {}
+    s2.head.side_effect = s2_head
+    s2.get.side_effect = s1_get
+
+    out2 = tmp_path / "out2"
+    manifest2, statuses2, code2 = run_pipeline(
+        config_path=cfg_path,
+        out_dir=out2,
+        previous_manifest_path=out1 / "manifest.json",
+        reference_date=ref_date,
+        session=s2,
+    )
+    assert code2 == 0
+    assert statuses2 == {"sk_zilina_zsk": "skipped_sha256"}
+    assert len(gen_calls) == 1  # Generator NOT re-run on SHA-256 skip
+    assert manifest2["regions"]["sk_zilina_zsk"]["source_sha256"] == expected_combined_sha
+
+    mhdmt_heads = [h for u, h in recorded_heads if "mhdmt.sk" in u]
+    assert len(mhdmt_heads) == 1
+    assert mhdmt_heads[0] is not None
+    assert mhdmt_heads[0]["Referer"] == "https://www.dpmmartin.sk/"
+
+
+def test_pipeline_atomic_artifact_not_promoted_on_validation_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scripts.build_pipeline as bp
+
+    def _write_cfg(path: Path, smoke_stop: str) -> None:
+        cfg = {
+            "schema_version": 1,
+            "release_tag": "data-v1",
+            "regions": [
+                {
+                    "id": "sk_nitra_nsk",
+                    "enabled": True,
+                    "country": "SK",
+                    "timezone": "Europe/Bratislava",
+                    "name": {"cs": "Nitra", "sk": "Nitra"},
+                    "bbox": {"min_lat": 47.73, "min_lon": 17.57, "max_lat": 48.85, "max_lon": 19.05},
+                    "generated_gtfs": [
+                        {
+                            "generator": "nitra_mhd_pdf_osm",
+                            "pdf_url": "https://example.test/Nitra-2026.pdf",
+                            "artifact_filename": "mhd_nitra_gtfs.zip",
+                        }
+                    ],
+                    "smoke_test_stop": smoke_stop,
+                    "db_filename": "region_sk_nitra_nsk.db.gz",
+                }
+            ],
+        }
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    mhd_zip_bytes = make_gtfs_zip(tmp_path / "nitra.zip", sample_cz_sk_gtfs_files()).read_bytes()
+    monkeypatch.setattr(
+        bp,
+        "generate_nitra_mhd_gtfs",
+        lambda *, output_zip_path, **_kw: output_zip_path.write_bytes(mhd_zip_bytes) or {"output_zip": str(output_zip_path)},
+    )
+
+    s = MagicMock(spec=requests.Session)
+    s.headers = {}
+    s.get.side_effect = lambda url, **kw: FakeResponse(
+        headers={"ETag": '"nr-v1"'},
+        body=b"%PDF-1.4\n%nitra\n",
+    )
+    ref_date = dt.date(2026, 6, 1)
+
+    # Run 1: valid build establishes previous manifest
+    cfg_ok = tmp_path / "cfg_ok.json"
+    _write_cfg(cfg_ok, "ceska")
+    out1 = tmp_path / "out1"
+    manifest1, statuses1, code1 = run_pipeline(
+        config_path=cfg_ok,
+        out_dir=out1,
+        reference_date=ref_date,
+        session=s,
+    )
+    assert code1 == 0
+    assert statuses1 == {"sk_nitra_nsk": "rebuilt"}
+    assert (out1 / "mhd_nitra_gtfs.zip").exists()
+    assert (out1 / "region_sk_nitra_nsk.db.gz").exists()
+
+    # Run 2: validate_database fails -> fallback_previous; artifact MUST NOT be promoted into out2
+    cfg_bad = tmp_path / "cfg_bad.json"
+    _write_cfg(cfg_bad, "nonexistent_stop_xyz")
+    out2 = tmp_path / "out2"
+    manifest2, statuses2, code2 = run_pipeline(
+        config_path=cfg_bad,
+        out_dir=out2,
+        previous_manifest_path=out1 / "manifest.json",
+        force_rebuild=True,
+        reference_date=ref_date,
+        session=s,
+    )
+    assert code2 == 0
+    assert statuses2 == {"sk_nitra_nsk": "fallback_previous"}
+    assert manifest2["regions"]["sk_nitra_nsk"] == manifest1["regions"]["sk_nitra_nsk"]
+    assert not (out2 / "mhd_nitra_gtfs.zip").exists()
+    assert not (out2 / "region_sk_nitra_nsk.db.gz").exists()
+    assert not list(out2.glob(".*.tmp"))
+
+    # Run 3: no previous manifest -> failed_no_previous; artifact MUST NOT be promoted into out3
+    out3 = tmp_path / "out3"
+    _, statuses3, code3 = run_pipeline(
+        config_path=cfg_bad,
+        out_dir=out3,
+        reference_date=ref_date,
+        session=s,
+    )
+    assert code3 == 1
+    assert statuses3 == {"sk_nitra_nsk": "failed_no_previous"}
+    assert not (out3 / "mhd_nitra_gtfs.zip").exists()
+    assert not (out3 / "region_sk_nitra_nsk.db.gz").exists()
+    assert not list(out3.glob(".*.tmp"))
+
 
 
 

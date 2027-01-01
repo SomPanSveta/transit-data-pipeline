@@ -5,6 +5,18 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2027-01-01
+
+### Fixed
+- **MHD Martin / Vrútky Snapshot Fallback for CI Runners (`config/martin_mhd_timetables.json.gz`, `config/regions.json`, `scripts/build_pipeline.py`):**
+  - Committed official DPMM `timetables.json` snapshot (`config/martin_mhd_timetables.json.gz`, `mtime=0`, `364,830 B` raw / `63,759 B` gzipped) and wired `"fallback_source_path"` on `sk_zilina_zsk` so GitHub Actions runners that receive `403 Forbidden` from `mhdmt.sk` seamlessly fall back to the verified snapshot while preferring live downloads when reachable and computing identical decompressed `source_sha256` (plus `Referer: https://www.dpmmartin.sk/` header).
+- **Atomic Post-Validation GTFS Artifact Promotion (`scripts/build_pipeline.py`):**
+  - Promoted `out/mhd_*_gtfs.zip` artifacts atomically only after `validate_database(...)` passes (alongside `region_*.db.gz`) so failed regional validations never leave unvalidated GTFS ZIPs in `out/`.
+- **Košice Region Coordinate Threshold (`config/regions.json`):**
+  - Configured `"min_valid_coords_pct": 80.0` on `sk_kosice_ksk` to accommodate upstream `transiq` `eurobus`/`arriva-michalovce` feeds (`85.12%` valid coords).
+- **Pipeline Regression Tests (`tests/test_pipeline.py`):**
+  - Added regression coverage for `.json.gz` `fallback_source_path` handling on HTTP `403` and post-validation `artifact_filename` non-promotion on failed validation (75 total passing pytest tests).
+
 ## [0.8.0] - 2027-01-01
 
 ### Added
