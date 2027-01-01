@@ -930,11 +930,17 @@ def test_regions_json_phase3_enabled_regions() -> None:
         "cz_national_bus",
         "cz_national_rail",
         "cz_praha_pid",
+        "cz_zlin_idzk",
+        "cz_plzen_pmdp",
+        "cz_olomouc_dpmo",
         "sk_national_rail",
         "sk_bratislava_idsbk",
         "sk_kosice_ksk",
         "sk_zilina_zsk",
         "sk_presov_psk",
+        "sk_banska_bystrica_bbsk",
+        "sk_nitra_nsk",
+        "sk_trnava_ttsk",
     }
     zssk = next(r for r in cfg["regions"] if r["id"] == "sk_national_rail")
     assert zssk.get("allow_expired") is True
@@ -942,10 +948,16 @@ def test_regions_json_phase3_enabled_regions() -> None:
     # Newly added regions must not require allow_expired and must have valid metadata
     for rid in (
         "cz_national_bus",
+        "cz_zlin_idzk",
+        "cz_plzen_pmdp",
+        "cz_olomouc_dpmo",
         "sk_bratislava_idsbk",
         "sk_kosice_ksk",
         "sk_zilina_zsk",
         "sk_presov_psk",
+        "sk_banska_bystrica_bbsk",
+        "sk_nitra_nsk",
+        "sk_trnava_ttsk",
     ):
         reg = next(r for r in cfg["regions"] if r["id"] == rid)
         assert not reg.get("allow_expired", False), f"{rid} should not need allow_expired"

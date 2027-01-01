@@ -5,7 +5,23 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2027-01-01
+
+### Added
+- **Complete CZ & SK Open-Data Transit Coverage (10 → 16 Enabled Regions in `config/regions.json`):**
+  - **Czech Republic (+3 missing standalone GTFS systems excluded from `cz-jdf-filtered-gtfs.zip`):**
+    - `cz_zlin_idzk`: Zlínský kraj (IDZK + MHD Zlín-Otrokovice / DSZO) via official KOVED DataHub (`https://datahub.idzk.cz/IDZK_GTFS.zip`).
+    - `cz_plzen_pmdp`: Plzeň MHD (PMDP) via `https://jizdnirady.pmdp.cz/jr/gtfs`.
+    - `cz_olomouc_dpmo`: Olomouc MHD (DPMO) via `https://www.dpmo.cz/doc/dpmo-olomouc-cz.zip`.
+  - **Slovakia (+3 remaining Slovak regions — now covering all 8 Slovak Kraje):**
+    - `sk_banska_bystrica_bbsk`: Banskobystrický kraj (IDS BBSK — `sad-zvolen-as.zip` + `sad-lucenec-as.zip`).
+    - `sk_nitra_nsk`: Nitriansky kraj (`arriva-nitra-as.zip` + `arriva-nove-zamky-as.zip`).
+    - `sk_trnava_ttsk`: Trnavský kraj (`arriva-trnava-as.zip` + `sad-dunajska-streda-as.zip` + Kompa Vojka–Kyselica `kompa-vojka/gtfs.zip`).
+- **Enriched Existing Slovak Multi-ZIP Regions:**
+  - `sk_trencin_tsk`: Added official `gtfs.transdata.sk/SADPD/gtfs.zip` (SAD Prievidza — Horná Nitra, Prievidza, Partizánske, Bánovce n. B. + MHD Bánovce).
+  - `sk_presov_psk`: Added `sad-poprad-as.zip` (Poprad, Vysoké Tatry, Kežmarok, Stará Ľubovňa) and `sad-humenne-as.zip` (Humenné, Vranov n. T., Snina).
+  - `sk_bratislava_idsbk`: Added `slovak-lines-express-as.zip` (Bratislava ↔ Vienna Airport).
+- Updated `tests/test_pipeline.py` (`test_regions_json_phase3_enabled_regions`) for all 16 enabled CZ/SK regions.
 
 ### Documentation
 - Updated `README.md` with full documentation and CLI usage for the deterministic MHD Trenčín PDF + OSM → GTFS generator (`scripts/generate_trencin_mhd_gtfs.py`), standalone `data-v1/mhd_trencin_gtfs.zip` publishing, and `generated_gtfs` pipeline support.

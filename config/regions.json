@@ -35,7 +35,7 @@
         "min_lat": 48.47,
         "min_lon": 17.34,
         "max_lat": 49.33,
-        "max_lon": 18.82
+        "max_lon": 19.17
       },
       "generated_gtfs": [
         {
@@ -46,9 +46,10 @@
         }
       ],
       "gtfs_urls": [
-        "https://transiq.xhyrom.dev/gtfs/sk/sad-trencin-as.zip"
+        "https://transiq.xhyrom.dev/gtfs/sk/sad-trencin-as.zip",
+        "https://gtfs.transdata.sk/SADPD/gtfs.zip"
       ],
-      "notes": "Multi-ZIP merge of deterministically generated MHD Trenčín GTFS (TD Transport Trencin-2027.pdf + OpenStreetMap stops & street shapes) and regional SAD Trenčín a.s.",
+      "notes": "Multi-ZIP merge of deterministically generated MHD Trenčín GTFS (TD Transport Trencin-2027.pdf + OpenStreetMap stops & street shapes), SAD Trenčín a.s., and SAD Prievidza (Horná Nitra + MHD Bánovce n. B.).",
       "smoke_test_stop": "Legionarska",
       "db_filename": "region_sk_trencin_tsk.db.gz"
     },
@@ -146,7 +147,8 @@
       },
       "gtfs_urls": [
         "https://transiq.xhyrom.dev/gtfs/sk/dpb.zip",
-        "https://transiq.xhyrom.dev/gtfs/sk/ids-bk_regional.zip"
+        "https://transiq.xhyrom.dev/gtfs/sk/ids-bk_regional.zip",
+        "https://transiq.xhyrom.dev/gtfs/sk/slovak-lines-express-as.zip"
       ],
       "smoke_test_stop": "Hlavna stanica",
       "db_filename": "region_sk_bratislava_idsbk.db.gz"
@@ -203,21 +205,147 @@
       "country": "SK",
       "timezone": "Europe/Bratislava",
       "name": {
-        "cs": "Prešov a Prešovský kraj (DPMP / SAD Prešov)",
-        "sk": "Prešov a Prešovský kraj (DPMP / SAD Prešov)"
+        "cs": "Prešov a Prešovský kraj (DPMP / SAD Prešov / Poprad / Humenné)",
+        "sk": "Prešov a Prešovský kraj (DPMP / SAD Prešov / Poprad / Humenné)"
       },
       "bbox": {
-        "min_lat": 48.75,
-        "min_lon": 20.28,
+        "min_lat": 48.33,
+        "min_lon": 19.98,
         "max_lat": 49.44,
-        "max_lon": 22.01
+        "max_lon": 22.52
       },
       "gtfs_urls": [
         "https://transiq.xhyrom.dev/gtfs/sk/dpmp.zip",
-        "https://transiq.xhyrom.dev/gtfs/sk/sad-presov-sk.zip"
+        "https://transiq.xhyrom.dev/gtfs/sk/sad-presov-sk.zip",
+        "https://transiq.xhyrom.dev/gtfs/sk/sad-poprad-as.zip",
+        "https://transiq.xhyrom.dev/gtfs/sk/sad-humenne-as.zip"
       ],
       "smoke_test_stop": "Trojica",
       "db_filename": "region_sk_presov_psk.db.gz"
+    },
+    {
+      "id": "cz_zlin_idzk",
+      "enabled": true,
+      "country": "CZ",
+      "timezone": "Europe/Prague",
+      "name": {
+        "cs": "Zlínský kraj (IDZK + MHD Zlín-Otrokovice)",
+        "sk": "Zlínsky kraj (IDZK + MHD Zlín-Otrokovice)"
+      },
+      "bbox": {
+        "min_lat": 48.93,
+        "min_lon": 16.98,
+        "max_lat": 49.68,
+        "max_lon": 18.35
+      },
+      "gtfs_url": "https://datahub.idzk.cz/IDZK_GTFS.zip",
+      "smoke_test_stop": "Zlin",
+      "db_filename": "region_cz_zlin_idzk.db.gz"
+    },
+    {
+      "id": "cz_plzen_pmdp",
+      "enabled": true,
+      "country": "CZ",
+      "timezone": "Europe/Prague",
+      "name": {
+        "cs": "Plzeň MHD (PMDP)",
+        "sk": "Plzeň MHD (PMDP)"
+      },
+      "bbox": {
+        "min_lat": 49.63,
+        "min_lon": 13.16,
+        "max_lat": 49.83,
+        "max_lon": 13.54
+      },
+      "gtfs_url": "https://jizdnirady.pmdp.cz/jr/gtfs",
+      "smoke_test_stop": "Hlavni nadrazi",
+      "db_filename": "region_cz_plzen_pmdp.db.gz"
+    },
+    {
+      "id": "cz_olomouc_dpmo",
+      "enabled": true,
+      "country": "CZ",
+      "timezone": "Europe/Prague",
+      "name": {
+        "cs": "Olomouc MHD (DPMO)",
+        "sk": "Olomouc MHD (DPMO)"
+      },
+      "bbox": {
+        "min_lat": 49.54,
+        "min_lon": 17.17,
+        "max_lat": 49.65,
+        "max_lon": 17.37
+      },
+      "gtfs_url": "https://www.dpmo.cz/doc/dpmo-olomouc-cz.zip",
+      "smoke_test_stop": "Hlavni nadrazi",
+      "db_filename": "region_cz_olomouc_dpmo.db.gz"
+    },
+    {
+      "id": "sk_banska_bystrica_bbsk",
+      "enabled": true,
+      "country": "SK",
+      "timezone": "Europe/Bratislava",
+      "name": {
+        "cs": "Banskobystrický kraj (IDS BBSK — SAD Zvolen / SAD Lučenec)",
+        "sk": "Banskobystrický kraj (IDS BBSK — SAD Zvolen / SAD Lučenec)"
+      },
+      "bbox": {
+        "min_lat": 48.06,
+        "min_lon": 18.45,
+        "max_lat": 49.09,
+        "max_lon": 20.54
+      },
+      "gtfs_urls": [
+        "https://transiq.xhyrom.dev/gtfs/sk/sad-zvolen-as.zip",
+        "https://transiq.xhyrom.dev/gtfs/sk/sad-lucenec-as.zip"
+      ],
+      "smoke_test_stop": "Banska Bystrica",
+      "db_filename": "region_sk_banska_bystrica_bbsk.db.gz"
+    },
+    {
+      "id": "sk_nitra_nsk",
+      "enabled": true,
+      "country": "SK",
+      "timezone": "Europe/Bratislava",
+      "name": {
+        "cs": "Nitranský kraj (ARRIVA Nitra / ARRIVA Nové Zámky)",
+        "sk": "Nitriansky kraj (ARRIVA Nitra / ARRIVA Nové Zámky)"
+      },
+      "bbox": {
+        "min_lat": 47.73,
+        "min_lon": 17.57,
+        "max_lat": 48.85,
+        "max_lon": 19.05
+      },
+      "gtfs_urls": [
+        "https://transiq.xhyrom.dev/gtfs/sk/arriva-nitra-as.zip",
+        "https://transiq.xhyrom.dev/gtfs/sk/arriva-nove-zamky-as.zip"
+      ],
+      "smoke_test_stop": "Nitra",
+      "db_filename": "region_sk_nitra_nsk.db.gz"
+    },
+    {
+      "id": "sk_trnava_ttsk",
+      "enabled": true,
+      "country": "SK",
+      "timezone": "Europe/Bratislava",
+      "name": {
+        "cs": "Trnavský kraj (ARRIVA Trnava / SAD Dunajská Streda)",
+        "sk": "Trnavský kraj (ARRIVA Trnava / SAD Dunajská Streda)"
+      },
+      "bbox": {
+        "min_lat": 47.76,
+        "min_lon": 17.00,
+        "max_lat": 48.85,
+        "max_lon": 18.11
+      },
+      "gtfs_urls": [
+        "https://transiq.xhyrom.dev/gtfs/sk/arriva-trnava-as.zip",
+        "https://transiq.xhyrom.dev/gtfs/sk/sad-dunajska-streda-as.zip",
+        "https://github.gtfs.sk/kompa-vojka/gtfs.zip"
+      ],
+      "smoke_test_stop": "Trnava",
+      "db_filename": "region_sk_trnava_ttsk.db.gz"
     }
   ]
 }
