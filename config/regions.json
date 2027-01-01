@@ -183,8 +183,8 @@
       "country": "SK",
       "timezone": "Europe/Bratislava",
       "name": {
-        "cs": "Žilina a Žilinský kraj (IDS ŽSK — SAD Žilina / ARRIVA)",
-        "sk": "Žilina a Žilinský kraj (IDS ŽSK — SAD Žilina / ARRIVA)"
+        "cs": "Žilina, Martin a Žilinský kraj (MHD Martin/Vrútky + IDS ŽSK)",
+        "sk": "Žilina, Martin a Žilinský kraj (MHD Martin/Vrútky + IDS ŽSK)"
       },
       "bbox": {
         "min_lat": 48.05,
@@ -192,11 +192,19 @@
         "max_lat": 49.59,
         "max_lon": 20.06
       },
+      "generated_gtfs": [
+        {
+          "generator": "martin_mhd_json_osm",
+          "source_url": "https://mhdmt.sk/uploads/timetables.json",
+          "osm_cache": "config/martin_mhd_osm_cache.json.gz",
+          "artifact_filename": "mhd_martin_gtfs.zip"
+        }
+      ],
       "gtfs_urls": [
         "https://transiq.xhyrom.dev/gtfs/sk/sad-zilina-as.zip",
         "https://transiq.xhyrom.dev/gtfs/sk/arriva-liorbus-as.zip"
       ],
-      "notes": "Regional IDS ZSK bus feeds (SAD Zilina + ARRIVA Liorbus); ready for multi-ZIP merge once DPMZ publishes a public GTFS feed.",
+      "notes": "Multi-ZIP merge of deterministically generated MHD Martin/Vrútky GTFS (DPMM official timetables.json + OpenStreetMap stops & street shapes) and regional IDS ŽSK bus feeds (SAD Žilina + ARRIVA Liorbus); ready to add DPMŽ once published.",
       "smoke_test_stop": "Zilina",
       "db_filename": "region_sk_zilina_zsk.db.gz"
     },
@@ -206,8 +214,8 @@
       "country": "SK",
       "timezone": "Europe/Bratislava",
       "name": {
-        "cs": "Prešov a Prešovský kraj (DPMP / SAD Prešov / Poprad / Humenné)",
-        "sk": "Prešov a Prešovský kraj (DPMP / SAD Prešov / Poprad / Humenné)"
+        "cs": "Prešov, Poprad a Prešovský kraj (DPMP / MHD Poprad / SAD)",
+        "sk": "Prešov, Poprad a Prešovský kraj (DPMP / MHD Poprad / SAD)"
       },
       "bbox": {
         "min_lat": 48.33,
@@ -215,12 +223,22 @@
         "max_lat": 49.44,
         "max_lon": 22.52
       },
+      "generated_gtfs": [
+        {
+          "generator": "poprad_mhd_pdf_osm",
+          "source_url": "https://sadpp.sk/doprava/mhd/mhdpoprad/",
+          "osm_cache": "config/poprad_mhd_osm_cache.json.gz",
+          "artifact_filename": "mhd_poprad_gtfs.zip"
+        }
+      ],
       "gtfs_urls": [
         "https://transiq.xhyrom.dev/gtfs/sk/dpmp.zip",
         "https://transiq.xhyrom.dev/gtfs/sk/sad-presov-sk.zip",
         "https://transiq.xhyrom.dev/gtfs/sk/sad-poprad-as.zip",
         "https://transiq.xhyrom.dev/gtfs/sk/sad-humenne-as.zip"
       ],
+      "notes": "Multi-ZIP merge of deterministically generated MHD Poprad GTFS (SAD Poprad line PDFs + OpenStreetMap stops & street shapes), DPMP Prešov, SAD Prešov, SAD Poprad regional, and SAD Humenné.",
+      "min_valid_coords_pct": 60.0,
       "smoke_test_stop": "Trojica",
       "db_filename": "region_sk_presov_psk.db.gz"
     },
@@ -288,8 +306,8 @@
       "country": "SK",
       "timezone": "Europe/Bratislava",
       "name": {
-        "cs": "Banskobystrický kraj (IDS BBSK — SAD Zvolen / SAD Lučenec)",
-        "sk": "Banskobystrický kraj (IDS BBSK — SAD Zvolen / SAD Lučenec)"
+        "cs": "Banská Bystrica a Banskobystrický kraj (MHD Banská Bystrica + IDS BBSK)",
+        "sk": "Banská Bystrica a Banskobystrický kraj (MHD Banská Bystrica + IDS BBSK)"
       },
       "bbox": {
         "min_lat": 48.06,
@@ -297,10 +315,20 @@
         "max_lat": 49.09,
         "max_lon": 20.54
       },
+      "generated_gtfs": [
+        {
+          "generator": "banska_bystrica_mhd_pdf_osm",
+          "source_url": "https://sadzv.sk/cestovne-poriadky/mestska-hromadna-doprava/mhd-banska-bystrica/",
+          "osm_cache": "config/banska_bystrica_mhd_osm_cache.json.gz",
+          "artifact_filename": "mhd_banska_bystrica_gtfs.zip"
+        }
+      ],
       "gtfs_urls": [
         "https://transiq.xhyrom.dev/gtfs/sk/sad-zvolen-as.zip",
         "https://transiq.xhyrom.dev/gtfs/sk/sad-lucenec-as.zip"
       ],
+      "notes": "Multi-ZIP merge of deterministically generated MHD Banská Bystrica GTFS (DPMBB trolleybuses + SAD Zvolen buses + OpenStreetMap stops & street shapes) and regional IDS BBSK feeds (SAD Zvolen + SAD Lučenec).",
+      "min_valid_coords_pct": 65.0,
       "smoke_test_stop": "Banska Bystrica",
       "db_filename": "region_sk_banska_bystrica_bbsk.db.gz"
     },
@@ -310,8 +338,8 @@
       "country": "SK",
       "timezone": "Europe/Bratislava",
       "name": {
-        "cs": "Nitranský kraj (ARRIVA Nitra / ARRIVA Nové Zámky)",
-        "sk": "Nitriansky kraj (ARRIVA Nitra / ARRIVA Nové Zámky)"
+        "cs": "Nitra a Nitranský kraj (MHD Nitra + ARRIVA Nitra / Nové Zámky)",
+        "sk": "Nitra a Nitriansky kraj (MHD Nitra + ARRIVA Nitra / Nové Zámky)"
       },
       "bbox": {
         "min_lat": 47.73,
@@ -319,10 +347,20 @@
         "max_lat": 48.85,
         "max_lon": 19.05
       },
+      "generated_gtfs": [
+        {
+          "generator": "nitra_mhd_pdf_osm",
+          "pdf_url": "https://nitra.transdev.sk/wp-content/uploads/2026/12/Nitra-2026.pdf",
+          "osm_cache": "config/nitra_mhd_osm_cache.json.gz",
+          "artifact_filename": "mhd_nitra_gtfs.zip"
+        }
+      ],
       "gtfs_urls": [
         "https://transiq.xhyrom.dev/gtfs/sk/arriva-nitra-as.zip",
         "https://transiq.xhyrom.dev/gtfs/sk/arriva-nove-zamky-as.zip"
       ],
+      "notes": "Multi-ZIP merge of deterministically generated MHD Nitra GTFS (TD Transport Nitra-2026.pdf + OpenStreetMap stops & street shapes), ARRIVA Nitra a.s., and ARRIVA Nové Zámky a.s.",
+      "min_valid_coords_pct": 80.0,
       "smoke_test_stop": "Nitra",
       "db_filename": "region_sk_nitra_nsk.db.gz"
     },
@@ -332,8 +370,8 @@
       "country": "SK",
       "timezone": "Europe/Bratislava",
       "name": {
-        "cs": "Trnavský kraj (ARRIVA Trnava / SAD Dunajská Streda)",
-        "sk": "Trnavský kraj (ARRIVA Trnava / SAD Dunajská Streda)"
+        "cs": "Trnava a Trnavský kraj (MHD Trnava + ARRIVA Trnava / SAD Dunajská Streda)",
+        "sk": "Trnava a Trnavský kraj (MHD Trnava + ARRIVA Trnava / SAD Dunajská Streda)"
       },
       "bbox": {
         "min_lat": 47.76,
@@ -341,11 +379,21 @@
         "max_lat": 48.85,
         "max_lon": 18.11
       },
+      "generated_gtfs": [
+        {
+          "generator": "trnava_mhd_pdf_osm",
+          "source_url": "https://arriva.sk/trnava/mestska-doprava/cestovne-poriadky/",
+          "osm_cache": "config/trnava_mhd_osm_cache.json.gz",
+          "artifact_filename": "mhd_trnava_gtfs.zip"
+        }
+      ],
       "gtfs_urls": [
         "https://transiq.xhyrom.dev/gtfs/sk/arriva-trnava-as.zip",
         "https://transiq.xhyrom.dev/gtfs/sk/sad-dunajska-streda-as.zip",
         "https://github.gtfs.sk/kompa-vojka/gtfs.zip"
       ],
+      "notes": "Multi-ZIP merge of deterministically generated MHD Trnava GTFS (ARRIVA Trnava line PDFs + OpenStreetMap stops & street shapes), regional ARRIVA Trnava, SAD Dunajská Streda, and Kompa Vojka.",
+      "min_valid_coords_pct": 75.0,
       "smoke_test_stop": "Trnava",
       "db_filename": "region_sk_trnava_ttsk.db.gz"
     }

@@ -5,6 +5,23 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2027-01-01
+
+### Added
+- **Shared Slovak MHD/OSM Infrastructure (`scripts/mhd_gtfs_common.py`, `scripts/generate_trencin_mhd_gtfs.py`):**
+  - Extracted reusable PDF/OSM GTFS infrastructure (Slovak holiday & 4-digit year date parser, `isybus` spaced-caron repair, Overpass `bus`/`trolleybus` fetcher, stop clustering, OSM relation matcher + Dijkstra road router, deterministic GTFS ZIP writer, MobilityData `gtfs-validator` runner, and WAF-compatible `browser_headers`) while keeping `scripts/generate_trencin_mhd_gtfs.py` 100% backwards compatible.
+- **5 New Deterministic Official-Source + OpenStreetMap → GTFS Generators & Committed Overpass Caches:**
+  - **MHD Nitra** (`scripts/generate_nitra_mhd_gtfs.py`, `config/nitra_mhd_osm_cache.json.gz`): Parses official TD Transport `Nitra-2026.pdf` (29 lines, 233 stops, 2,391 trips, 41,354 `stop_times`, 78,618 shape points, 100% OSM shape coverage).
+  - **MHD Banská Bystrica** (`scripts/generate_banska_bystrica_mhd_gtfs.py`, `config/banska_bystrica_mhd_osm_cache.json.gz`): Discovers and parses all 30 official SAD Zvolen / DPMBB line PDFs (`route_type=11` trolleybuses `1–8` + `isybus` buses `20–100`), emitting dual-agency GTFS (30 lines, 152 stops, 2,141 trips, 32,907 `stop_times`, 155 unique shapes / 65,116 points).
+  - **MHD Trnava** (`scripts/generate_trnava_mhd_gtfs.py`, `config/trnava_mhd_osm_cache.json.gz`): Discovers and parses all 9 official ARRIVA Trnava 2027 line PDFs (`Timetable` PUA glyph decoding + `24.12.2026–3.1.2027` free-day regime override), emitting 9 lines, 84 stops, 948 trips, 17,054 `stop_times`, 74 shapes / 35,334 points.
+  - **MHD Martin / Vrútky** (`scripts/generate_martin_mhd_gtfs.py`, `config/martin_mhd_osm_cache.json.gz`): Parses official DPMM `mhdmt.sk/uploads/timetables.json` with transitive `dayTypeRef` resolution, mark-aware trip-chain reconstruction, terminal arrival inference, and `minedu.sk` Žilinský kraj school holidays (29 lines, 98 stops, 1,135 trips, 22,655 `stop_times`, 89 shapes / 32,516 points).
+  - **MHD Poprad** (`scripts/generate_poprad_mhd_gtfs.py`, `config/poprad_mhd_osm_cache.json.gz`): Discovers and parses all 10 official SAD Poprad TransData line PDFs with wrapped-legend date parsing (10 lines, 63 stops, 452 trips, 7,330 `stop_times`, 32,938 shape points).
+- **Pipeline Integration & Per-Region Coordinate Guard (`config/regions.json`, `scripts/build_pipeline.py`, `scripts/validate_db.py`):**
+  - Wired all 5 new generators into `config/regions.json` (`sk_nitra_nsk`, `sk_banska_bystrica_bbsk`, `sk_trnava_ttsk`, `sk_zilina_zsk`, `sk_presov_psk`) and `scripts/build_pipeline.py` via declarative `GENERATOR_REGISTRY`, `browser_headers()` WAF protection, single-pass multi-PDF HTML index discovery + `HEAD`/SHA-256 Smart Skip, and atomic `out/mhd_*_gtfs.zip` artifact promotion.
+  - Added configurable per-region `min_valid_coords_pct` in `scripts/validate_db.py` and `config/regions.json` (`80.0` for Nitra, `75.0` for Trnava, `65.0` for Banská Bystrica, `60.0` for Prešov, default `90.0` elsewhere) to accommodate upstream `(-1.0, -1.0)` sentinel coordinates in `transiq` regional feeds while keeping below-90% warnings visible.
+- **Verification & Automated Test Suites (`tests/test_*_mhd_gtfs.py`, `tests/test_pipeline.py`):**
+  - Verified all 6 standalone MHD GTFS feeds pass MobilityData `gtfs-validator` with **0 errors**, all 5 merged regional DBs pass `validate_db.py` with cross-feed pedestrian transfers, and all **73 pytest tests** pass.
+
 ## [0.7.0] - 2027-01-01
 
 ### Added

@@ -29,6 +29,8 @@ from typing import Any
 from unidecode import unidecode
 
 EXPECTED_SCHEMA_VERSION = 1
+DEFAULT_MIN_VALID_COORDS_PCT = 90.0
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED_TABLES = {
     "feed_meta",
@@ -83,11 +85,29 @@ def _parse_yyyymmdd(value: str | None) -> dt.date | None:
         return None
 
 
+def _resolve_min_valid_coords_pct(region_id: str | None) -> float:
+    """Resolve per-region coordinate validity threshold from config/regions.json (default 90.0%)."""
+    if not region_id:
+        return DEFAULT_MIN_VALID_COORDS_PCT
+    cfg_path = REPO_ROOT / "config" / "regions.json"
+    if not cfg_path.exists():
+        return DEFAULT_MIN_VALID_COORDS_PCT
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        for reg in cfg.get("regions", []):
+            if reg.get("id") == region_id:
+                return float(reg.get("min_valid_coords_pct", DEFAULT_MIN_VALID_COORDS_PCT))
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        pass
+    return DEFAULT_MIN_VALID_COORDS_PCT
+
+
 def _validate_sqlite_file(
     sqlite_path: Path,
     smoke_test_stop: str | None,
     allow_expired: bool,
     reference_date: dt.date,
+    min_valid_coords_pct: float | None = None,
 ) -> ValidationResult:
     errors: list[str] = []
     warnings: list[str] = []
@@ -201,12 +221,6 @@ def _validate_sqlite_file(
             "shapes_coverage_pct": shapes_coverage_pct,
             "transfers_count": counts["transfers"],
         }
-        if valid_coords_pct < 90.0:
-            errors.append(
-                f"Too many invalid/out-of-bounds stop coordinates: only {valid_coords_pct}% valid "
-                f"({valid_coords}/{counts['stops']})"
-            )
-
         # 6. feed_meta & validity checks
         meta = dict(conn.execute("SELECT key, value FROM feed_meta;").fetchall())
         stats["feed_meta"] = meta
@@ -217,6 +231,24 @@ def _validate_sqlite_file(
             )
         if not meta.get("region_id"):
             errors.append("feed_meta.region_id is missing or empty")
+
+        threshold = (
+            float(min_valid_coords_pct)
+            if min_valid_coords_pct is not None
+            else _resolve_min_valid_coords_pct(meta.get("region_id"))
+        )
+        stats["quality"]["min_valid_coords_pct"] = threshold
+        if valid_coords_pct < threshold:
+            errors.append(
+                f"Too many invalid/out-of-bounds stop coordinates: only {valid_coords_pct}% valid "
+                f"({valid_coords}/{counts['stops']}, min required {threshold}%)"
+            )
+        elif valid_coords_pct < DEFAULT_MIN_VALID_COORDS_PCT:
+            warnings.append(
+                f"Stop coordinates below {DEFAULT_MIN_VALID_COORDS_PCT:.0f}% "
+                f"({valid_coords_pct}%, {valid_coords}/{counts['stops']}); "
+                f"passes region threshold {threshold}%"
+            )
 
         valid_to_raw = meta.get("valid_to", "")
         valid_to_date = _parse_yyyymmdd(valid_to_raw)
@@ -261,6 +293,7 @@ def validate_database(
     smoke_test_stop: str | None = None,
     allow_expired: bool = False,
     reference_date: dt.date | None = None,
+    min_valid_coords_pct: float | None = None,
 ) -> ValidationResult:
     """Validate a .db or .db.gz GTFS SQLite database."""
     db_path = Path(db_path)
@@ -278,9 +311,13 @@ def validate_database(
                 return ValidationResult(
                     False, [f"Failed to decompress gzip DB {db_path}: {exc}"], [], {}
                 )
-            return _validate_sqlite_file(extracted, smoke_test_stop, allow_expired, ref_date)
+            return _validate_sqlite_file(
+                extracted, smoke_test_stop, allow_expired, ref_date, min_valid_coords_pct
+            )
 
-    return _validate_sqlite_file(db_path, smoke_test_stop, allow_expired, ref_date)
+    return _validate_sqlite_file(
+        db_path, smoke_test_stop, allow_expired, ref_date, min_valid_coords_pct
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -303,6 +340,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Reference date in YYYYMMDD format (defaults to today UTC)",
     )
+    parser.add_argument(
+        "--min-valid-coords-pct",
+        type=float,
+        default=None,
+        help="Override minimum valid stop coordinate percentage (defaults to regions.json or 90.0)",
+    )
     args = parser.parse_args(argv)
 
     ref_date = None
@@ -317,6 +360,7 @@ def main(argv: list[str] | None = None) -> int:
         smoke_test_stop=args.smoke_test_stop,
         allow_expired=args.allow_expired,
         reference_date=ref_date,
+        min_valid_coords_pct=args.min_valid_coords_pct,
     )
     print(json.dumps(dataclasses.asdict(result), indent=2, ensure_ascii=False))
     return 0 if result.ok else 1

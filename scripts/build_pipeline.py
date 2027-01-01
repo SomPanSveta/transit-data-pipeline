@@ -13,6 +13,7 @@ Features:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as dt
 import hashlib
 import json
@@ -21,8 +22,9 @@ import os
 import shutil
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import requests
 
@@ -32,10 +34,33 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from gtfs_to_sqlite import SCHEMA_VERSION, build_gtfs_sqlite  # noqa: E402
+from mhd_gtfs_common import PDF_USER_AGENT, browser_headers  # noqa: E402
 from generate_trencin_mhd_gtfs import (  # noqa: E402
     DEFAULT_PDF_URL as TRENCIN_DEFAULT_PDF_URL,
-    PDF_USER_AGENT,
     generate_trencin_mhd_gtfs,
+)
+from generate_nitra_mhd_gtfs import (  # noqa: E402
+    DEFAULT_PDF_URL as NITRA_DEFAULT_PDF_URL,
+    generate_nitra_mhd_gtfs,
+)
+from generate_banska_bystrica_mhd_gtfs import (  # noqa: E402
+    DEFAULT_INDEX_URL as BB_DEFAULT_INDEX_URL,
+    discover_banska_bystrica_pdf_urls,
+    generate_banska_bystrica_mhd_gtfs,
+)
+from generate_trnava_mhd_gtfs import (  # noqa: E402
+    DEFAULT_INDEX_URL as TRNAVA_DEFAULT_INDEX_URL,
+    discover_trnava_pdf_urls,
+    generate_trnava_mhd_gtfs,
+)
+from generate_martin_mhd_gtfs import (  # noqa: E402
+    DEFAULT_SOURCE_URL as MARTIN_DEFAULT_SOURCE_URL,
+    generate_martin_mhd_gtfs,
+)
+from generate_poprad_mhd_gtfs import (  # noqa: E402
+    DEFAULT_INDEX_URL as POPRAD_DEFAULT_INDEX_URL,
+    discover_poprad_pdf_urls,
+    generate_poprad_mhd_gtfs,
 )
 from validate_db import _parse_yyyymmdd, validate_database  # noqa: E402
 
@@ -45,6 +70,87 @@ USER_AGENT = "SpojTransitDataPipeline/1.0 (+https://github.com/spoj-transit/tran
 DOWNLOAD_CHUNK_SIZE = 256 * 1024  # 256 KiB
 
 logger = logging.getLogger(__name__)
+
+
+@dataclasses.dataclass(frozen=True)
+class GeneratorSpec:
+    kind: str  # "single_file" | "multi_pdf_index"
+    default_url: str
+    accept: str
+    fn: Callable[..., dict[str, Any]]
+    fn_name: str
+    path_kwarg: str
+    url_kwarg: str
+    file_ext: str = ".pdf"
+    discover_fn: Callable[[str, str], list[str]] | None = None
+    discover_name: str | None = None
+
+
+GENERATOR_REGISTRY: dict[str, GeneratorSpec] = {
+    "trencin_mhd_pdf_osm": GeneratorSpec(
+        kind="single_file",
+        default_url=TRENCIN_DEFAULT_PDF_URL,
+        accept="application/pdf,*/*",
+        fn=generate_trencin_mhd_gtfs,
+        fn_name="generate_trencin_mhd_gtfs",
+        path_kwarg="pdf_path",
+        url_kwarg="pdf_url",
+        file_ext=".pdf",
+    ),
+    "nitra_mhd_pdf_osm": GeneratorSpec(
+        kind="single_file",
+        default_url=NITRA_DEFAULT_PDF_URL,
+        accept="application/pdf,*/*",
+        fn=generate_nitra_mhd_gtfs,
+        fn_name="generate_nitra_mhd_gtfs",
+        path_kwarg="pdf_path",
+        url_kwarg="pdf_url",
+        file_ext=".pdf",
+    ),
+    "martin_mhd_json_osm": GeneratorSpec(
+        kind="single_file",
+        default_url=MARTIN_DEFAULT_SOURCE_URL,
+        accept="application/json,*/*",
+        fn=generate_martin_mhd_gtfs,
+        fn_name="generate_martin_mhd_gtfs",
+        path_kwarg="source_path",
+        url_kwarg="source_url",
+        file_ext=".json",
+    ),
+    "banska_bystrica_mhd_pdf_osm": GeneratorSpec(
+        kind="multi_pdf_index",
+        default_url=BB_DEFAULT_INDEX_URL,
+        accept="application/pdf,*/*",
+        fn=generate_banska_bystrica_mhd_gtfs,
+        fn_name="generate_banska_bystrica_mhd_gtfs",
+        path_kwarg="source_paths",
+        url_kwarg="source_url",
+        discover_fn=discover_banska_bystrica_pdf_urls,
+        discover_name="discover_banska_bystrica_pdf_urls",
+    ),
+    "trnava_mhd_pdf_osm": GeneratorSpec(
+        kind="multi_pdf_index",
+        default_url=TRNAVA_DEFAULT_INDEX_URL,
+        accept="application/pdf,*/*",
+        fn=generate_trnava_mhd_gtfs,
+        fn_name="generate_trnava_mhd_gtfs",
+        path_kwarg="source_paths",
+        url_kwarg="source_url",
+        discover_fn=discover_trnava_pdf_urls,
+        discover_name="discover_trnava_pdf_urls",
+    ),
+    "poprad_mhd_pdf_osm": GeneratorSpec(
+        kind="multi_pdf_index",
+        default_url=POPRAD_DEFAULT_INDEX_URL,
+        accept="application/pdf,*/*",
+        fn=generate_poprad_mhd_gtfs,
+        fn_name="generate_poprad_mhd_gtfs",
+        path_kwarg="source_paths",
+        url_kwarg="source_url",
+        discover_fn=discover_poprad_pdf_urls,
+        discover_name="discover_poprad_pdf_urls",
+    ),
+}
 
 
 def utc_now_iso() -> str:
@@ -215,6 +321,49 @@ def _combine_sha256_digests(digests: list[str]) -> str:
     return hashlib.sha256(":".join(digests).encode("utf-8")).hexdigest()
 
 
+def _resolve_spec_callable(
+    default_fn: Callable[..., Any], attr_name: str | None
+) -> Callable[..., Any]:
+    if attr_name:
+        current = globals().get(attr_name)
+        if current is not None and current is not default_fn:
+            return current
+    return default_fn
+
+
+def _read_response_text(resp: Any) -> str:
+    text = getattr(resp, "text", None)
+    if isinstance(text, str):
+        return text
+    raw_content = getattr(resp, "content", None)
+    if isinstance(raw_content, (bytes, bytearray)):
+        return bytes(raw_content).decode("utf-8", errors="replace")
+    chunks = b"".join(resp.iter_content(chunk_size=65536))
+    return chunks.decode("utf-8", errors="replace")
+
+
+def _discover_index_pdf_urls(
+    index_url: str,
+    discover_fn: Callable[[str, str], list[str]],
+    session: requests.Session,
+    timeout: int = 30,
+) -> list[str]:
+    """Fetch HTML index page once with browser headers and return sorted unique PDF URLs."""
+    with session.get(
+        index_url,
+        headers=browser_headers("text/html,*/*"),
+        allow_redirects=True,
+        timeout=timeout,
+    ) as resp:
+        resp.raise_for_status()
+        html_text = _read_response_text(resp)
+        base_url = getattr(resp, "url", None) or index_url
+    urls = discover_fn(html_text, base_url)
+    if not urls:
+        raise RuntimeError(f"No PDF URLs discovered from index {index_url}")
+    return sorted(dict.fromkeys(urls))
+
+
 def process_region(
     region_cfg: dict[str, Any],
     prev_entry: dict[str, Any] | None,
@@ -235,23 +384,66 @@ def process_region(
     ref_date = reference_date or dt.datetime.now(dt.timezone.utc).date()
     region_allow_expired = bool(allow_expired or region_cfg.get("allow_expired", False))
 
+    for g_spec in generated_specs:
+        gen_type = str(g_spec.get("generator") or "").strip()
+        if gen_type not in GENERATOR_REGISTRY:
+            raise ValueError(f"[{region_id}] Unknown GTFS generator: {gen_type!r}")
+
     can_skip = (not force_rebuild) and is_entry_valid_for_skip(
         prev_entry, prev_manifest_schema, region_allow_expired, ref_date
     )
 
     total_sources = len(generated_specs) + len(gtfs_urls)
 
-    # 1. HTTP HEAD Smart Skip (combined across generated upstream PDFs + feed URLs)
+    # 1. HTTP HEAD Smart Skip (combined across generated upstream files/PDFs + feed URLs)
     head_etags: list[str | None] = [None] * total_sources
     head_last_mods: list[str | None] = [None] * total_sources
+    discovered_urls_by_gen: dict[int, list[str]] = {}
+    head_per_pdf_etags: dict[int, list[str | None]] = {}
+    head_per_pdf_last_mods: dict[int, list[str | None]] = {}
+
     if can_skip and prev_entry is not None:
         for g_idx, g_spec in enumerate(generated_specs):
-            pdf_url = str(g_spec.get("pdf_url") or TRENCIN_DEFAULT_PDF_URL)
-            etag, last_mod = head_check(
-                pdf_url, session, extra_headers={"User-Agent": PDF_USER_AGENT}
-            )
-            head_etags[g_idx] = etag
-            head_last_mods[g_idx] = last_mod
+            gen_type = str(g_spec.get("generator") or "").strip()
+            spec = GENERATOR_REGISTRY[gen_type]
+            src_url = str(
+                g_spec.get("source_url") or g_spec.get("pdf_url") or spec.default_url
+            ).strip()
+            if spec.kind == "single_file":
+                etag, last_mod = head_check(
+                    src_url, session, extra_headers=browser_headers(spec.accept)
+                )
+                head_etags[g_idx] = etag
+                head_last_mods[g_idx] = last_mod
+            else:
+                assert spec.discover_fn is not None
+                discover_fn = _resolve_spec_callable(spec.discover_fn, spec.discover_name)
+                try:
+                    pdf_urls = _discover_index_pdf_urls(src_url, discover_fn, session)
+                    discovered_urls_by_gen[g_idx] = pdf_urls
+                    p_etags: list[str | None] = []
+                    p_last_mods: list[str | None] = []
+                    pdf_headers = browser_headers(spec.accept)
+                    for pdf_url in pdf_urls:
+                        p_etag, p_last_mod = head_check(
+                            pdf_url, session, extra_headers=pdf_headers
+                        )
+                        p_etags.append(p_etag)
+                        p_last_mods.append(p_last_mod)
+                    head_per_pdf_etags[g_idx] = p_etags
+                    head_per_pdf_last_mods[g_idx] = p_last_mods
+                    head_etags[g_idx] = _combine_optional_headers(p_etags)
+                    head_last_mods[g_idx] = _combine_optional_headers(p_last_mods)
+                except Exception as exc:
+                    logger.warning(
+                        "[%s] Multi-PDF index discovery failed during HEAD check (%s): %s",
+                        region_id,
+                        src_url,
+                        exc,
+                    )
+                    head_etags[g_idx] = None
+                    head_last_mods[g_idx] = None
+
         for idx, url in enumerate(gtfs_urls):
             slot = len(generated_specs) + idx
             etag, last_mod = head_check(url, session)
@@ -268,54 +460,98 @@ def process_region(
             )
             return dict(prev_entry), "skipped_head"
 
-    # 2. Download / Generate + Build + Validate inside isolated temp directory
+    # 2. Download upstream files -> SHA-256 Smart Skip -> Generate + Build + Validate
     with tempfile.TemporaryDirectory(prefix=f"gtfs_build_{region_id}_") as tmp_str:
         tmp_dir = Path(tmp_str)
         db_path = tmp_dir / f"region_{region_id}.db"
         gz_path = tmp_dir / db_filename
 
-        zip_paths: list[Path] = []
         feed_sha256s: list[str] = []
         eff_etags: list[str | None] = []
         eff_last_mods: list[str | None] = []
-        generated_artifacts: list[tuple[Path, str]] = []
+        pending_generators: list[
+            tuple[int, dict[str, Any], GeneratorSpec, str, Path | list[Path], Path]
+        ] = []
+        regional_zip_paths: list[Path] = []
 
         for g_idx, g_spec in enumerate(generated_specs):
             gen_type = str(g_spec.get("generator") or "").strip()
-            if gen_type != "trencin_mhd_pdf_osm":
-                raise ValueError(f"[{region_id}] Unknown GTFS generator: {gen_type!r}")
-            pdf_url = str(g_spec.get("pdf_url") or TRENCIN_DEFAULT_PDF_URL)
-            pdf_tmp = tmp_dir / f"gen_{g_idx}_source.pdf"
+            spec = GENERATOR_REGISTRY[gen_type]
+            src_url = str(
+                g_spec.get("source_url") or g_spec.get("pdf_url") or spec.default_url
+            ).strip()
             gen_zip = tmp_dir / f"gen_{g_idx}.zip"
-            raw_cache = g_spec.get("osm_cache")
-            osm_cache = (REPO_ROOT / str(raw_cache)) if raw_cache else None
             try:
-                pdf_sha256, get_etag, get_last_mod = download_gtfs(
-                    pdf_url,
-                    pdf_tmp,
-                    session,
-                    extra_headers={"User-Agent": PDF_USER_AGENT, "Accept": "application/pdf,*/*"},
-                )
-                generate_trencin_mhd_gtfs(
-                    output_zip_path=gen_zip,
-                    pdf_path=pdf_tmp,
-                    pdf_url=pdf_url,
-                    osm_cache_path=osm_cache,
-                )
+                if spec.kind == "single_file":
+                    src_tmp = tmp_dir / f"gen_{g_idx}_source{spec.file_ext}"
+                    src_sha256, get_etag, get_last_mod = download_gtfs(
+                        src_url,
+                        src_tmp,
+                        session,
+                        extra_headers=browser_headers(spec.accept),
+                    )
+                    feed_sha256s.append(src_sha256)
+                    eff_etags.append(get_etag or head_etags[g_idx])
+                    eff_last_mods.append(get_last_mod or head_last_mods[g_idx])
+                    pending_generators.append(
+                        (g_idx, g_spec, spec, src_url, src_tmp, gen_zip)
+                    )
+                else:
+                    assert spec.discover_fn is not None
+                    discover_fn = _resolve_spec_callable(spec.discover_fn, spec.discover_name)
+                    pdf_urls = discovered_urls_by_gen.get(g_idx)
+                    if pdf_urls is None:
+                        pdf_urls = _discover_index_pdf_urls(src_url, discover_fn, session)
+                    pdf_dir = tmp_dir / f"gen_{g_idx}_pdfs"
+                    pdf_dir.mkdir(parents=True, exist_ok=True)
+                    local_pdfs: list[Path] = []
+                    per_pdf_shas: list[str] = []
+                    per_pdf_etags: list[str | None] = []
+                    per_pdf_last_mods: list[str | None] = []
+                    h_etags = head_per_pdf_etags.get(g_idx)
+                    h_lmods = head_per_pdf_last_mods.get(g_idx)
+                    pdf_headers = browser_headers(spec.accept)
+                    for p_idx, pdf_url in enumerate(pdf_urls):
+                        raw_name = (
+                            Path(urllib.parse.urlparse(pdf_url).path).name
+                            or f"part_{p_idx:03d}.pdf"
+                        )
+                        pdf_dest = pdf_dir / raw_name
+                        if pdf_dest.exists():
+                            pdf_dest = pdf_dir / f"{p_idx:03d}_{raw_name}"
+                        p_sha, p_get_etag, p_get_last_mod = download_gtfs(
+                            pdf_url,
+                            pdf_dest,
+                            session,
+                            extra_headers=pdf_headers,
+                        )
+                        local_pdfs.append(pdf_dest)
+                        per_pdf_shas.append(p_sha)
+                        per_pdf_etags.append(
+                            p_get_etag
+                            or (h_etags[p_idx] if h_etags and p_idx < len(h_etags) else None)
+                        )
+                        per_pdf_last_mods.append(
+                            p_get_last_mod
+                            or (h_lmods[p_idx] if h_lmods and p_idx < len(h_lmods) else None)
+                        )
+                    feed_sha256s.append(_combine_sha256_digests(per_pdf_shas))
+                    eff_etags.append(_combine_optional_headers(per_pdf_etags))
+                    eff_last_mods.append(_combine_optional_headers(per_pdf_last_mods))
+                    pending_generators.append(
+                        (g_idx, g_spec, spec, src_url, local_pdfs, gen_zip)
+                    )
             except Exception as exc:
-                logger.error("[%s] Generated GTFS build failed (%s): %s", region_id, gen_type, exc)
+                logger.error(
+                    "[%s] Generated GTFS upstream fetch failed (%s): %s",
+                    region_id,
+                    gen_type,
+                    exc,
+                )
                 if prev_entry is not None:
                     logger.warning("[%s] Falling back to previous manifest entry.", region_id)
                     return dict(prev_entry), "fallback_previous"
                 return None, "failed_no_previous"
-
-            zip_paths.append(gen_zip)
-            feed_sha256s.append(pdf_sha256)
-            eff_etags.append(get_etag or head_etags[g_idx])
-            eff_last_mods.append(get_last_mod or head_last_mods[g_idx])
-            artifact_name = str(g_spec.get("artifact_filename") or "").strip()
-            if artifact_name:
-                generated_artifacts.append((gen_zip, artifact_name))
 
         for idx, url in enumerate(gtfs_urls):
             slot = len(generated_specs) + idx
@@ -330,7 +566,7 @@ def process_region(
                     return dict(prev_entry), "fallback_previous"
                 return None, "failed_no_previous"
 
-            zip_paths.append(zip_path)
+            regional_zip_paths.append(zip_path)
             feed_sha256s.append(sha256)
             eff_etags.append(get_etag or head_etags[slot])
             eff_last_mods.append(get_last_mod or head_last_mods[slot])
@@ -357,6 +593,42 @@ def process_region(
                 updated_prev["source_last_modified"] = effective_last_mod
             return updated_prev, "skipped_sha256"
 
+        # 3b. Run local GTFS generators from downloaded inputs (zero double-downloads)
+        zip_paths: list[Path] = []
+        for g_idx, g_spec, spec, src_url, local_input, gen_zip in pending_generators:
+            gen_type = str(g_spec.get("generator") or "").strip()
+            gen_fn = _resolve_spec_callable(spec.fn, spec.fn_name)
+            raw_cache = g_spec.get("osm_cache")
+            osm_cache = (REPO_ROOT / str(raw_cache)) if raw_cache else None
+            gen_kwargs: dict[str, Any] = {
+                "output_zip_path": gen_zip,
+                spec.path_kwarg: local_input,
+                spec.url_kwarg: src_url,
+            }
+            if osm_cache is not None:
+                gen_kwargs["osm_cache_path"] = osm_cache
+            try:
+                gen_fn(**gen_kwargs)
+            except Exception as exc:
+                logger.error(
+                    "[%s] Generated GTFS build failed (%s): %s", region_id, gen_type, exc
+                )
+                if prev_entry is not None:
+                    logger.warning("[%s] Falling back to previous manifest entry.", region_id)
+                    return dict(prev_entry), "fallback_previous"
+                return None, "failed_no_previous"
+
+            zip_paths.append(gen_zip)
+            artifact_name = str(g_spec.get("artifact_filename") or "").strip()
+            if artifact_name:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                final_art = out_dir / artifact_name
+                staging_art = out_dir / f".{artifact_name}.tmp"
+                shutil.copy2(gen_zip, staging_art)
+                os.replace(staging_art, final_art)
+
+        zip_paths.extend(regional_zip_paths)
+
         # 4. Build SQLite + gzip (single ZIP or multi-ZIP merge)
         try:
             build_result = build_gtfs_sqlite(
@@ -381,6 +653,7 @@ def process_region(
             smoke_test_stop=smoke_stop,
             allow_expired=region_allow_expired,
             reference_date=ref_date,
+            min_valid_coords_pct=float(region_cfg.get("min_valid_coords_pct", 90.0)),
         )
         if not validation.ok:
             logger.error(
@@ -391,18 +664,12 @@ def process_region(
                 return dict(prev_entry), "fallback_previous"
             return None, "failed_no_previous"
 
-        # 6. Atomically promote .db.gz (and any generated standalone GTFS ZIPs) to out_dir
+        # 6. Atomically promote .db.gz to out_dir
         out_dir.mkdir(parents=True, exist_ok=True)
         final_gz_path = out_dir / db_filename
         staging_gz_path = out_dir / f".{db_filename}.tmp"
         shutil.copy2(gz_path, staging_gz_path)
         os.replace(staging_gz_path, final_gz_path)
-
-        for src_gen_zip, artifact_name in generated_artifacts:
-            final_art = out_dir / artifact_name
-            staging_art = out_dir / f".{artifact_name}.tmp"
-            shutil.copy2(src_gen_zip, staging_art)
-            os.replace(staging_art, final_art)
 
         version_str = _make_version_string(
             build_result.feed_version, build_result.valid_from, source_sha256

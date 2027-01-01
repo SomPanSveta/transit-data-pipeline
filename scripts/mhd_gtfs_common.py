@@ -1,0 +1,1909 @@
+#!/usr/bin/env python3
+"""Shared deterministic PDF/JSON + OpenStreetMap -> GTFS helpers for Slovak MHD networks."""
+
+from __future__ import annotations
+
+import collections
+import csv
+import dataclasses
+import datetime as dt
+import gzip
+import hashlib
+import heapq
+import io
+import json
+import logging
+import math
+import os
+import re
+import subprocess
+import sys
+import unicodedata
+import zipfile
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+import pymupdf
+import requests
+from unidecode import unidecode
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from osm_shapes_enricher import (  # noqa: E402
+    DEFAULT_OVERPASS_URLS,
+    OVERPASS_USER_AGENT,
+    OsmRelationCandidate,
+    _PreparedPolyline,
+    extract_candidates_from_elements,
+    haversine_m,
+    match_pattern_to_candidates,
+    normalize_route_ref,
+)
+
+PDF_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+BROWSER_HEADERS: dict[str, str] = {
+    "User-Agent": PDF_USER_AGENT,
+    "Accept": (
+        "text/html,application/xhtml+xml,application/xml;q=0.9,"
+        "application/pdf,application/json,*/*;q=0.8"
+    ),
+}
+
+AGENCY_TIMEZONE = "Europe/Bratislava"
+AGENCY_LANG = "sk"
+FEED_LANG = "sk"
+
+DEFAULT_FIXED_ZIP_DATETIME: tuple[int, int, int, int, int, int] = (2026, 12, 13, 0, 0, 0)
+
+PRESERVED_UPPERCASE_TOKENS: frozenset[str] = frozenset(
+    {"OC", "ZŠ", "ŽST", "SOŠ", "LT", "II", "III", "IV", "SAD", "MHD", "VOP", "LOT"}
+)
+
+LOWERCASE_CONTINUATION_WORDS: frozenset[str] = frozenset(
+    {"park", "stanica", "mestečko", "plaváreň"}
+)
+
+BASE_DOW_SYMBOLS: frozenset[str] = frozenset({"X", "+", "1", "2", "3", "4", "5", "6", "7"})
+NON_CALENDAR_TT_SYMBOLS: frozenset[str] = frozenset({"D", "H", "J", "K", "w", "x"})
+
+# Statutory Slovak `dni pracovného pokoja` active in 2026/2027 (Act 241/1993 Z.z.).
+# Note: 1.9. and 17.11. are working days under the 2026/2027 timetable rules.
+SLOVAK_FIXED_HOLIDAYS_DM: tuple[tuple[int, int], ...] = (
+    (1, 1),    # Deň vzniku SR
+    (6, 1),    # Zjavenie Pána (Traja králi)
+    (1, 5),    # Sviatok práce
+    (8, 5),    # Deň víťazstva nad fašizmom
+    (5, 7),    # Sviatok sv. Cyrila a Metoda
+    (29, 8),   # Výročie SNP
+    (15, 9),   # Sedembolestná Panna Mária
+    (1, 11),   # Sviatok všetkých svätých
+    (24, 12),  # Štedrý deň
+    (25, 12),  # Prvý sviatok vianočný
+    (26, 12),  # Druhý sviatok vianočný
+)
+
+# Official minedu.sk 2026/2027 school-holiday ranges by region (kraj) for GVD 2026/2027.
+# Spring holidays: BB, ZA, TN (2027-02-15..19); BA, NR, TT (2027-02-22..26); KE, PO (2027-03-01..05).
+MINEDU_2026_2027_COMMON_HOLIDAY_RANGES: tuple[tuple[dt.date, dt.date], ...] = (
+    (dt.date(2026, 12, 23), dt.date(2027, 1, 7)),   # Vianočné prázdniny
+    (dt.date(2027, 2, 1), dt.date(2027, 2, 1)),     # Polročné prázdniny
+    (dt.date(2027, 3, 25), dt.date(2027, 3, 30)),   # Veľkonočné prázdniny
+    (dt.date(2027, 7, 1), dt.date(2027, 8, 31)),    # Letné prázdniny
+    (dt.date(2027, 10, 28), dt.date(2027, 10, 29)), # Jesenné prázdniny
+)
+
+MINEDU_2026_2027_SPRING_HOLIDAYS_BY_KRAJ: dict[str, tuple[dt.date, dt.date]] = {
+    "BB": (dt.date(2027, 2, 15), dt.date(2027, 2, 19)),
+    "ZA": (dt.date(2027, 2, 15), dt.date(2027, 2, 19)),
+    "TN": (dt.date(2027, 2, 15), dt.date(2027, 2, 19)),
+    "BA": (dt.date(2027, 2, 22), dt.date(2027, 2, 26)),
+    "NR": (dt.date(2027, 2, 22), dt.date(2027, 2, 26)),
+    "TT": (dt.date(2027, 2, 22), dt.date(2027, 2, 26)),
+    "KE": (dt.date(2027, 3, 1), dt.date(2027, 3, 5)),
+    "PO": (dt.date(2027, 3, 1), dt.date(2027, 3, 5)),
+}
+
+_KEPT_OSM_TAGS: frozenset[str] = frozenset(
+    {
+        "highway",
+        "public_transport",
+        "public_transport:version",
+        "railway",
+        "name",
+        "alt_name",
+        "official_name",
+        "old_name",
+        "loc_name",
+        "wheelchair",
+        "type",
+        "route",
+        "ref",
+        "operator",
+        "network",
+        "oneway",
+        "oneway:bus",
+        "oneway:psv",
+        "bus",
+        "psv",
+        "junction",
+        "access",
+        "service",
+    }
+)
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Data Models
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class PdfSpan:
+    y0: float
+    x0: float
+    x1: float
+    y1: float
+    font: str
+    size: float
+    text: str
+
+    @property
+    def xc(self) -> float:
+        return 0.5 * (self.x0 + self.x1)
+
+    @property
+    def yc(self) -> float:
+        return 0.5 * (self.y0 + self.y1)
+
+    @property
+    def is_timetable_font(self) -> bool:
+        return "TimeTable" in self.font
+
+    @property
+    def is_italic(self) -> bool:
+        return "Itali" in self.font
+
+
+@dataclasses.dataclass
+class ParsedStopTime:
+    stop_name: str
+    arrival_min: int
+    departure_min: int
+    is_request_stop: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class ParsedTrip:
+    route_short_name: str
+    trip_number: str
+    direction_id: int
+    calendar_symbols: tuple[str, ...]
+    wheelchair_accessible: int
+    stop_times: tuple[ParsedStopTime, ...]
+    headsign: str
+    route_type: int = 3
+    agency_id: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class ParsedTimetableBook:
+    valid_from: dt.date
+    valid_to: dt.date
+    pdf_sha256: str
+    routes: dict[str, str]  # route_short_name -> route_long_name
+    legend_definitions: dict[str, str]  # symbol -> Slovak text
+    route_wheelchair_all: dict[str, bool]
+    route_wheelchair_trips: dict[str, set[str]]
+    trips: list[ParsedTrip]
+    stop_names: tuple[str, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class ResolvedStop:
+    stop_id: str
+    stop_name: str
+    stop_lat: float
+    stop_lon: float
+    wheelchair_boarding: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Text Normalization, Caron Repair, Stop IDs & Route Formatting
+# ---------------------------------------------------------------------------
+
+_CARON_MAP: dict[str, str] = {
+    "c": "č",
+    "C": "Č",
+    "d": "ď",
+    "D": "Ď",
+    "l": "ľ",
+    "L": "Ľ",
+    "n": "ň",
+    "N": "Ň",
+    "r": "ř",
+    "R": "Ř",
+    "s": "š",
+    "S": "Š",
+    "t": "ť",
+    "T": "Ť",
+    "z": "ž",
+    "Z": "Ž",
+}
+_QUOTE_CARON_MAP: dict[str, str] = {
+    "l": "ľ",
+    "L": "Ľ",
+    "t": "ť",
+    "T": "Ť",
+}
+_SLOVAK_LOWER_RE = r"[a-záäčďéíĺľňóôŕšťúýž]"
+
+
+def fix_spaced_carons(text: str) -> str:
+    """Repair separated/spaced carons emitted by legacy Slovak PDF generators (e.g. `isybus`).
+
+    Handles `cˇ` -> `č`, `dˇ` -> `ď`, `nˇ` -> `ň`, `l’` -> `ľ`, `t’` -> `ť`, optional
+    whitespace before the caron (`D ˇumbierska`), and whitespace after an uppercase
+    caron/quote prefix before a lowercase continuation (`Dˇ umbierska` -> `Ďumbierska`).
+    """
+    if not text:
+        return text
+
+    out = unicodedata.normalize("NFC", text)
+    # 1. Uppercase letter + optional space + caron + space + lowercase continuation (e.g. `Dˇ umbierska`)
+    out = re.sub(
+        rf"(?<!\w)([CDLNRSTZ])\s*[ˇ\u02c7\u030c]\s+(?={_SLOVAK_LOWER_RE})",
+        lambda m: _CARON_MAP[m.group(1)],
+        out,
+    )
+    out = re.sub(
+        rf"(?<!\w)([LT])\s*’\s+(?={_SLOVAK_LOWER_RE})",
+        lambda m: _QUOTE_CARON_MAP[m.group(1)],
+        out,
+    )
+    # 2. General letter + optional space + caron/right-quote
+    out = re.sub(
+        r"([CDLNRSTZcdlnrstz])\s*[ˇ\u02c7\u030c]",
+        lambda m: _CARON_MAP[m.group(1)],
+        out,
+    )
+    out = re.sub(
+        r"([LTlt])\s*’",
+        lambda m: _QUOTE_CARON_MAP[m.group(1)],
+        out,
+    )
+    return unicodedata.normalize("NFC", out)
+
+
+def normalize_stop_name(name: str) -> str:
+    """Normalize a Slovak stop name for deterministic matching against OSM."""
+    cleaned = fix_spaced_carons(name)
+    ascii_text = unidecode(cleaned).lower()
+    for ch in ",.-/()\"'":
+        ascii_text = ascii_text.replace(ch, " ")
+    return " ".join(ascii_text.split())
+
+
+normalize_stop_key = normalize_stop_name
+
+
+def make_stop_id(stop_name: str, prefix: str = "tn_") -> str:
+    """Create a clean deterministic GTFS `stop_id` from a stop name."""
+    cleaned = fix_spaced_carons(stop_name)
+    slug = re.sub(r"[^a-z0-9]+", "_", unidecode(cleaned).lower()).strip("_")
+    return f"{prefix}{slug}"
+
+
+def format_gtfs_time(total_minutes: int) -> str:
+    """Format minutes since service midnight as GTFS `HH:MM:00` (supports >= 24:00:00)."""
+    hours, mins = divmod(total_minutes, 60)
+    return f"{hours:02d}:{mins:02d}:00"
+
+
+def format_slovak_route_title(
+    raw_title: str,
+    *,
+    extra_preserved_tokens: Sequence[str] = (),
+) -> str:
+    """Convert ALL-CAPS Slovak route titles to clean mixed-case while preserving acronyms."""
+    preserved = (
+        PRESERVED_UPPERCASE_TOKENS | frozenset(extra_preserved_tokens)
+        if extra_preserved_tokens
+        else PRESERVED_UPPERCASE_TOKENS
+    )
+    cleaned = " ".join(fix_spaced_carons(raw_title).split()).replace(" - ", " – ")
+
+    def _fix_word(match: re.Match[str]) -> str:
+        word = match.group(0)
+        if word in preserved:
+            return word
+        if len(word) >= 2 and word.isupper():
+            return word[0].upper() + word[1:].lower()
+        return word
+
+    mixed = re.sub(r"[^\W\d_]+", _fix_word, cleaned, flags=re.UNICODE)
+    mixed = re.sub(
+        r"\b(Autobusová|Priemyselný|Detské|Mestská)\s+(Stanica|Park|Mestečko|Plaváreň)\b",
+        lambda m: f"{m.group(1)} {m.group(2).lower()}",
+        mixed,
+    )
+    return mixed
+
+
+normalize_route_long_name = format_slovak_route_title
+
+
+def route_visual_style(route_short_name: str, *, route_type: int = 3) -> tuple[str, str]:
+    """Return high-contrast WCAG-compliant (route_color, route_text_color) hex pair."""
+    if route_type == 11:
+        return ("00838F", "FFFFFF")  # Trolleybus lines (deep cyan/teal)
+    if route_short_name.startswith("N"):
+        return ("1A237E", "FFFFFF")  # Night lines (deep indigo)
+    if route_short_name.startswith("P"):
+        return ("00695C", "FFFFFF")  # Industrial park lines (teal)
+    if route_short_name.isalpha():
+        return ("AD1457", "FFFFFF")  # School / special letter lines (burgundy)
+    if route_short_name in {"1", "8", "24"}:
+        return ("C62828", "FFFFFF")  # High-frequency trunk corridors (crimson)
+    return ("1565C0", "FFFFFF")  # Standard municipal bus lines (blue)
+
+
+# ---------------------------------------------------------------------------
+# HTTP Download & Generic TD_TRANSPORT (`TimeTable_nove_SK`) PDF Parsers
+# ---------------------------------------------------------------------------
+
+
+def browser_headers(accept: str | None = None) -> dict[str, str]:
+    """Return browser-like HTTP headers suitable for WAF-protected Slovak operator sites."""
+    headers = dict(BROWSER_HEADERS)
+    if accept:
+        headers["Accept"] = accept
+    return headers
+
+
+def download_pdf(
+    pdf_url: str,
+    dest_path: Path,
+    timeout: int = 45,
+    *,
+    headers: dict[str, str] | None = None,
+) -> Path:
+    """Download an official PDF with WAF-compatible browser HTTP headers."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    req_headers = headers if headers is not None else browser_headers("application/pdf,*/*")
+    with requests.get(pdf_url, headers=req_headers, stream=True, timeout=timeout) as resp:
+        resp.raise_for_status()
+        with dest_path.open("wb") as fh:
+            for chunk in resp.iter_content(chunk_size=128 * 1024):
+                if chunk:
+                    fh.write(chunk)
+    return dest_path
+
+
+def extract_page_spans(page: pymupdf.Page) -> list[PdfSpan]:
+    """Extract sorted PyMuPDF text spans with short font names and bounding boxes."""
+    spans: list[PdfSpan] = []
+    for block in page.get_text("dict").get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            for sp in line.get("spans", []):
+                txt = str(sp.get("text") or "").strip()
+                if not txt:
+                    continue
+                bbox = sp["bbox"]
+                font_short = str(sp.get("font") or "").split("+")[-1]
+                spans.append(
+                    PdfSpan(
+                        y0=float(bbox[1]),
+                        x0=float(bbox[0]),
+                        x1=float(bbox[2]),
+                        y1=float(bbox[3]),
+                        font=font_short,
+                        size=round(float(sp.get("size") or 0.0), 1),
+                        text=txt,
+                    )
+                )
+    spans.sort(key=lambda s: (s.y0, s.x0))
+    return spans
+
+
+_extract_page_spans = extract_page_spans
+
+
+def parse_validity_dates(all_pages_spans: Sequence[Sequence[PdfSpan]]) -> tuple[dt.date, dt.date]:
+    """Extract `Platí od DD.MM.YYYY do DD.MM.YYYY` from PDF headers."""
+    joined = " ".join(
+        s.text
+        for page_spans in all_pages_spans[:5]
+        for s in page_spans
+        if s.y0 < 85.0
+    )
+    m = re.search(
+        r"Plat[íi]\s+od\s+(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})\s+do\s+(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})",
+        joined,
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        raise ValueError(f"Could not find validity period in PDF header: {joined[:200]!r}")
+    d1, m1, y1, d2, m2, y2 = (int(g) for g in m.groups())
+    return dt.date(y1, m1, d1), dt.date(y2, m2, d2)
+
+
+_parse_validity_dates = parse_validity_dates
+
+
+def extract_legends_and_wheelchair(
+    page_routes: Sequence[tuple[str | None, list[PdfSpan]]],
+) -> tuple[dict[str, str], dict[str, bool], dict[str, set[str]]]:
+    """Extract every `TimeTable_nove_SK` legend definition and per-route wheelchair metadata."""
+    legend_candidates: dict[str, list[str]] = collections.defaultdict(list)
+    route_wheelchair_all: dict[str, bool] = {}
+    route_wheelchair_trips: dict[str, set[str]] = collections.defaultdict(set)
+
+    for route_short, spans in page_routes:
+        for sp in spans:
+            if not sp.is_timetable_font:
+                continue
+            same_line = [
+                other
+                for other in spans
+                if not other.is_timetable_font
+                and abs(other.y0 - sp.y0) < 2.5
+                and 5.0 < (other.x0 - sp.x1) < 35.0
+                and other.size >= 6.0
+            ]
+            if not same_line:
+                continue
+            same_line.sort(key=lambda s: s.x0)
+            first = same_line[0]
+            cont = [
+                other
+                for other in spans
+                if not other.is_timetable_font
+                and abs(other.y0 - sp.y0) < 2.5
+                and 0.0 <= (other.x0 - first.x1) < 5.0
+            ]
+            desc = first.text + "".join(c.text for c in sorted(cont, key=lambda c: c.x0))
+            desc = " ".join(desc.split())
+            if not any(
+                kw in desc.lower()
+                for kw in ("premáva", "nepremáva", "zastávk", "spoj", "prestup", "bezbariér")
+            ):
+                continue
+
+            legend_candidates[sp.text].append(desc)
+
+            if sp.text == "H" and route_short:
+                low = desc.lower()
+                if "všetky spoje" in low:
+                    route_wheelchair_all[route_short] = True
+                else:
+                    m_spoj = re.search(r"spoj(?:e)?\s+([\d,\s]+)\s+s\s+bezbari", low)
+                    if m_spoj:
+                        for tok in re.findall(r"\d+", m_spoj.group(1)):
+                            route_wheelchair_trips[route_short].add(tok)
+
+    legend_defs: dict[str, str] = {}
+    for sym, descs in legend_candidates.items():
+        legend_defs[sym] = max(descs, key=len)
+
+    # Heal column-clipped `31.1` at the end of `eg` when `eh` explicitly has `31.10.`
+    if "eg" in legend_defs and legend_defs["eg"].endswith(",31.1"):
+        if "31.10." in legend_defs.get("eh", ""):
+            legend_defs["eg"] = legend_defs["eg"] + "0."
+
+    return legend_defs, route_wheelchair_all, route_wheelchair_trips
+
+
+_extract_legends_and_wheelchair = extract_legends_and_wheelchair
+
+
+def parse_td_transport_timetable_pdf(
+    pdf_path: Path,
+    *,
+    extra_preserved_tokens: Sequence[str] = (),
+    non_calendar_symbols: frozenset[str] = NON_CALENDAR_TT_SYMBOLS,
+) -> ParsedTimetableBook:
+    """Parse a TD Transport `TimeTable_nove_SK` vector timetable book PDF (Trenčín, Nitra)."""
+    pdf_bytes = pdf_path.read_bytes()
+    pdf_sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    all_pages_spans: list[list[PdfSpan]] = [extract_page_spans(page) for page in doc]
+    valid_from, valid_to = parse_validity_dates(all_pages_spans)
+
+    routes: dict[str, str] = {}
+    page_routes: list[tuple[str | None, list[PdfSpan]]] = []
+    current_route: str | None = None
+
+    for spans in all_pages_spans:
+        r_spans = [s for s in spans if s.size >= 25.0 and s.y0 < 80.0 and not s.is_timetable_font]
+        t_spans = [s for s in spans if 13.0 <= s.size <= 16.0 and s.y0 < 80.0 and not s.is_timetable_font]
+        if r_spans:
+            current_route = r_spans[0].text.strip()
+            if t_spans and current_route not in routes:
+                routes[current_route] = format_slovak_route_title(
+                    t_spans[0].text,
+                    extra_preserved_tokens=extra_preserved_tokens,
+                )
+        page_routes.append((current_route, spans))
+
+    legend_defs, route_wc_all, route_wc_trips = extract_legends_and_wheelchair(page_routes)
+
+    raw_trips: list[ParsedTrip] = []
+    seen_dedup_keys: set[tuple[Any, ...]] = set()
+    all_stop_names: set[str] = set()
+
+    for pno, (route_short, spans) in enumerate(page_routes, 1):
+        if not route_short:
+            continue
+        zz = [s for s in spans if "Zoznam zastávok" in s.text]
+        zz.sort(key=lambda s: (round(s.y0, 0), round(s.x0, 0)))
+        if not zz:
+            continue
+
+        rows_of_zz: list[list[PdfSpan]] = []
+        for z in zz:
+            if not rows_of_zz or abs(z.y0 - rows_of_zz[-1][0].y0) > 5.0:
+                rows_of_zz.append([z])
+            else:
+                rows_of_zz[-1].append(z)
+
+        for r_idx, z_row in enumerate(rows_of_zz):
+            y_top = z_row[0].y0 - 2.0
+            y_bot = rows_of_zz[r_idx + 1][0].y0 - 12.0 if r_idx + 1 < len(rows_of_zz) else 595.0
+            for c_idx, z in enumerate(z_row):
+                zz_x0, zz_y0 = z.x0, z.y0
+                has_tc = any(
+                    s.text == "TČ"
+                    and abs(s.y0 - zz_y0) < 3.0
+                    and (zz_x0 - 55.0) <= s.x0 <= (zz_x0 - 20.0)
+                    for s in spans
+                )
+                x_left = (zz_x0 - 48.0) if has_tc else (zz_x0 - 36.0)
+                x_right = (z_row[c_idx + 1].x0 - 36.0) if c_idx + 1 < len(z_row) else 842.0
+
+                tspans = [
+                    s for s in spans
+                    if y_top <= s.y0 <= y_bot and x_left <= s.x0 < x_right
+                ]
+
+                trip_num_spans = [
+                    s for s in tspans
+                    if not s.is_timetable_font
+                    and not s.is_italic
+                    and s.text.isdigit()
+                    and s.x0 > zz_x0 + 85.0
+                    and (zz_y0 - 2.0) <= s.y0 <= (zz_y0 + 12.0)
+                ]
+                trip_num_spans.sort(key=lambda s: s.xc)
+                if not trip_num_spans:
+                    raise ValueError(f"Page {pno} ({route_short}): table has no trip number row")
+
+                trip_y = trip_num_spans[0].y0
+
+                stop_spans = [
+                    s for s in tspans
+                    if not s.is_timetable_font
+                    and not s.is_italic
+                    and 6.0 <= s.size <= 7.0
+                    and (zz_x0 - 33.0) <= s.x0 <= (zz_x0 - 20.0)
+                    and s.y0 > trip_y + 5.0
+                ]
+                stop_spans.sort(key=lambda s: s.y0)
+                if not stop_spans:
+                    raise ValueError(f"Page {pno} ({route_short}): table has no stop rows")
+
+                first_stop_y = stop_spans[0].y0
+
+                stop_rows: list[dict[str, Any]] = []
+                for st in stop_spans:
+                    ry = st.yc
+                    is_req = any(
+                        s.is_timetable_font
+                        and s.text == "D"
+                        and abs(s.yc - ry) < 3.8
+                        and s.x0 < st.x0
+                        for s in tspans
+                    )
+                    stop_rows.append({"name": st.text, "yc": ry, "req": is_req})
+                    all_stop_names.add(st.text)
+
+                header_marks = [
+                    s for s in tspans
+                    if s.is_timetable_font
+                    and (trip_y + 4.0) <= s.y0 <= (first_stop_y - 3.0)
+                    and s.x0 > zz_x0 + 80.0
+                ]
+
+                for col in trip_num_spans:
+                    c_xc = col.xc
+                    t_no = col.text
+                    direction_id = 0 if (int(t_no) % 2 == 1) else 1
+
+                    col_marks = tuple(
+                        sorted(
+                            m.text
+                            for m in header_marks
+                            if abs(m.xc - c_xc) <= 10.3 and m.text not in non_calendar_symbols
+                        )
+                    )
+                    if not col_marks:
+                        raise ValueError(
+                            f"Page {pno} ({route_short}) trip {t_no}: missing calendar symbols"
+                        )
+
+                    merged_stops: list[ParsedStopTime] = []
+                    for sr in stop_rows:
+                        cell_digits = [
+                            s for s in tspans
+                            if not s.is_timetable_font
+                            and not s.is_italic
+                            and s.text.isdigit()
+                            and abs(s.yc - sr["yc"]) < 3.8
+                            and (c_xc - 10.5) <= s.xc <= (c_xc + 10.5)
+                        ]
+                        if not cell_digits:
+                            continue
+                        cell_digits.sort(key=lambda s: s.x0)
+                        raw_hhmm = "".join(s.text for s in cell_digits)
+                        if len(raw_hhmm) != 4:
+                            raise ValueError(
+                                f"Page {pno} ({route_short}) trip {t_no} stop {sr['name']!r}: "
+                                f"unexpected time digits {raw_hhmm!r}"
+                            )
+                        hh, mm = int(raw_hhmm[:2]), int(raw_hhmm[2:])
+                        if not (0 <= hh < 24 and 0 <= mm < 60):
+                            raise ValueError(
+                                f"Page {pno} ({route_short}) trip {t_no}: invalid clock {raw_hhmm!r}"
+                            )
+                        total_min = hh * 60 + mm
+
+                        if merged_stops and merged_stops[-1].stop_name == sr["name"]:
+                            merged_stops[-1].departure_min = total_min
+                        else:
+                            merged_stops.append(
+                                ParsedStopTime(
+                                    stop_name=sr["name"],
+                                    arrival_min=total_min,
+                                    departure_min=total_min,
+                                    is_request_stop=bool(sr["req"]),
+                                )
+                            )
+
+                    if len(merged_stops) < 2:
+                        raise ValueError(
+                            f"Page {pno} ({route_short}) trip {t_no}: fewer than 2 stops"
+                        )
+
+                    day_offset = 0
+                    prev_t: int | None = None
+                    for pst in merged_stops:
+                        arr = pst.arrival_min + day_offset
+                        if prev_t is not None and arr < prev_t:
+                            if (prev_t - arr) >= 12 * 60:
+                                day_offset += 1440
+                                arr += 1440
+                            else:
+                                raise ValueError(
+                                    f"Page {pno} ({route_short}) trip {t_no}: non-monotonic time "
+                                    f"at {pst.stop_name!r} ({prev_t} -> {arr})"
+                                )
+                        pst.arrival_min = arr
+                        prev_t = arr
+
+                        dep = pst.departure_min + day_offset
+                        if dep < prev_t:
+                            if (prev_t - dep) >= 12 * 60:
+                                day_offset += 1440
+                                dep += 1440
+                            else:
+                                raise ValueError(
+                                    f"Page {pno} ({route_short}) trip {t_no}: departure < arrival "
+                                    f"at {pst.stop_name!r} ({prev_t} -> {dep})"
+                                )
+                        pst.departure_min = dep
+                        prev_t = dep
+
+                    wc = (
+                        1
+                        if (
+                            route_wc_all.get(route_short, False)
+                            or t_no in route_wc_trips.get(route_short, set())
+                        )
+                        else 0
+                    )
+
+                    dedup_key = (
+                        route_short,
+                        t_no,
+                        col_marks,
+                        tuple((s.stop_name, s.arrival_min, s.departure_min) for s in merged_stops),
+                    )
+                    if dedup_key in seen_dedup_keys:
+                        logger.debug(
+                            "Deduplicating identical repeated trip %s/%s (%s)",
+                            route_short,
+                            t_no,
+                            col_marks,
+                        )
+                        continue
+                    seen_dedup_keys.add(dedup_key)
+
+                    headsign = merged_stops[-1].stop_name
+                    raw_trips.append(
+                        ParsedTrip(
+                            route_short_name=route_short,
+                            trip_number=t_no,
+                            direction_id=direction_id,
+                            calendar_symbols=col_marks,
+                            wheelchair_accessible=wc,
+                            stop_times=tuple(merged_stops),
+                            headsign=headsign,
+                        )
+                    )
+
+    return ParsedTimetableBook(
+        valid_from=valid_from,
+        valid_to=valid_to,
+        pdf_sha256=pdf_sha256,
+        routes=routes,
+        legend_definitions=legend_defs,
+        route_wheelchair_all=route_wc_all,
+        route_wheelchair_trips=dict(route_wc_trips),
+        trips=raw_trips,
+        stop_names=tuple(sorted(all_stop_names)),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Slovak Calendar Legend Parser & Exact Service Day Evaluator
+# ---------------------------------------------------------------------------
+
+
+def _safe_date(year: int, month: int, day: int) -> dt.date | None:
+    try:
+        return dt.date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _resolve_day_month_in_window(
+    day: int,
+    month: int,
+    valid_from: dt.date,
+    valid_to: dt.date,
+) -> list[dt.date]:
+    """Resolve `(day, month)` to all matching `dt.date` instances inside `[valid_from, valid_to]`."""
+    matches: list[dt.date] = []
+    for year in range(valid_from.year, valid_to.year + 1):
+        cand = _safe_date(year, month, day)
+        if cand is not None and valid_from <= cand <= valid_to:
+            matches.append(cand)
+    return matches
+
+
+def parse_slovak_date_list(
+    expr: str,
+    valid_from: dt.date,
+    valid_to: dt.date,
+) -> set[dt.date]:
+    """Parse Slovak date list into concrete dates inside `[valid_from, valid_to]`.
+
+    Supports wrapped multi-line legends, `" a "` conjunctions, and optional 4-digit
+    years in both `od D1.M1.[Y1] do D2.M2.[Y2]` ranges and standalone `D.M.[Y]` tokens.
+    """
+    result: set[dt.date] = set()
+    remaining = " ".join(expr.split())
+
+    range_pattern = re.compile(
+        r"od\s+(\d{1,2})\.\s*(\d{1,2})\.\s*(?:(\d{4})(?!\d))?\s*"
+        r"do\s+(\d{1,2})\.\s*(\d{1,2})\.\s*(?:(\d{4})(?!\d))?"
+    )
+    for m in range_pattern.finditer(remaining):
+        d1, m1, y1_s, d2, m2, y2_s = m.groups()
+        day1, mon1 = int(d1), int(m1)
+        day2, mon2 = int(d2), int(m2)
+        y1 = int(y1_s) if y1_s else None
+        y2 = int(y2_s) if y2_s else None
+
+        if y1 is not None and y2 is not None:
+            start_end_pairs = [(_safe_date(y1, mon1, day1), _safe_date(y2, mon2, day2))]
+        elif y2 is not None:
+            inferred_y1 = y2 if (mon1, day1) <= (mon2, day2) else (y2 - 1)
+            start_end_pairs = [(_safe_date(inferred_y1, mon1, day1), _safe_date(y2, mon2, day2))]
+        elif y1 is not None:
+            inferred_y2 = y1 if (mon1, day1) <= (mon2, day2) else (y1 + 1)
+            start_end_pairs = [(_safe_date(y1, mon1, day1), _safe_date(inferred_y2, mon2, day2))]
+        else:
+            start_end_pairs = []
+            for cand_y1 in range(valid_from.year - 1, valid_to.year + 1):
+                cand_y2 = cand_y1 if (mon1, day1) <= (mon2, day2) else (cand_y1 + 1)
+                s_dt = _safe_date(cand_y1, mon1, day1)
+                e_dt = _safe_date(cand_y2, mon2, day2)
+                if s_dt and e_dt and e_dt >= valid_from and s_dt <= valid_to:
+                    start_end_pairs.append((s_dt, e_dt))
+
+        for s_date, e_date in start_end_pairs:
+            if s_date is None or e_date is None or e_date < s_date:
+                continue
+            cur = max(s_date, valid_from)
+            end_clamped = min(e_date, valid_to)
+            while cur <= end_clamped:
+                result.add(cur)
+                cur += dt.timedelta(days=1)
+
+    remaining = range_pattern.sub(" ", remaining)
+
+    token_pattern = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(?:(\d{4})(?!\d))?")
+    for m in token_pattern.finditer(remaining):
+        d, mo, y_s = int(m.group(1)), int(m.group(2)), m.group(3)
+        if y_s:
+            cand = _safe_date(int(y_s), mo, d)
+            if cand is not None and valid_from <= cand <= valid_to:
+                result.add(cand)
+        else:
+            for dt_match in _resolve_day_month_in_window(d, mo, valid_from, valid_to):
+                result.add(dt_match)
+
+    return result
+
+
+_parse_slovak_date_list = parse_slovak_date_list
+
+
+def get_minedu_school_holidays_2026_2027(
+    kraj: str = "ZA",
+    *,
+    valid_from: dt.date = dt.date(2026, 12, 13),
+    valid_to: dt.date = dt.date(2027, 12, 11),
+) -> set[dt.date]:
+    """Return official `minedu.sk` 2026/2027 school-holiday dates for the specified Slovak kraj."""
+    kraj_key = kraj.strip().upper()
+    if kraj_key not in MINEDU_2026_2027_SPRING_HOLIDAYS_BY_KRAJ:
+        raise ValueError(f"Unknown Slovak kraj for spring school holidays: {kraj!r}")
+
+    ranges = list(MINEDU_2026_2027_COMMON_HOLIDAY_RANGES)
+    ranges.append(MINEDU_2026_2027_SPRING_HOLIDAYS_BY_KRAJ[kraj_key])
+
+    dates: set[dt.date] = set()
+    for start_d, end_d in ranges:
+        cur = max(start_d, valid_from)
+        end_clamped = min(end_d, valid_to)
+        while cur <= end_clamped:
+            dates.add(cur)
+            cur += dt.timedelta(days=1)
+    return dates
+
+
+def derive_slovak_public_holidays(
+    valid_from: dt.date,
+    valid_to: dt.date,
+    legend_defs: dict[str, str] | None = None,
+) -> set[dt.date]:
+    """Compute official Slovak `dni pracovného pokoja` in `[valid_from, valid_to]`.
+
+    Combines statutory fixed + Easter holidays with self-verification against the
+    pre-holiday eve list (`eg`) when present in `legend_defs`.
+    """
+    holidays: set[dt.date] = set()
+
+    def _easter_sunday(year: int) -> dt.date:
+        a = year % 19
+        b = year // 100
+        c = year % 100
+        d = b // 4
+        e = b % 4
+        f = (b + 8) // 25
+        g = (b - f + 1) // 3
+        h = (19 * a + b - d - g + 15) % 30
+        i = c // 4
+        k = c % 4
+        l_val = (32 + 2 * e + 2 * i - h - k) % 7
+        m = (a + 11 * h + 22 * l_val) // 451
+        month = (h + l_val - 7 * m + 114) // 31
+        day = ((h + l_val - 7 * m + 114) % 31) + 1
+        return dt.date(year, month, day)
+
+    for d, m in SLOVAK_FIXED_HOLIDAYS_DM:
+        holidays.update(_resolve_day_month_in_window(d, m, valid_from, valid_to))
+
+    for year in range(valid_from.year, valid_to.year + 1):
+        easter = _easter_sunday(year)
+        for delta in (-2, 1):  # Good Friday, Easter Monday
+            cand = easter + dt.timedelta(days=delta)
+            if valid_from <= cand <= valid_to:
+                holidays.add(cand)
+
+    if legend_defs and "eg" in legend_defs:
+        eg_dates = parse_slovak_date_list(legend_defs["eg"], valid_from, valid_to)
+        for eve in eg_dates:
+            nxt = eve + dt.timedelta(days=1)
+            if valid_from <= nxt <= valid_to and nxt not in holidays:
+                logger.info("Adding holiday %s inferred from PDF pre-holiday eve %s", nxt, eve)
+                holidays.add(nxt)
+
+    return holidays
+
+
+def evaluate_service_dates(
+    symbols: tuple[str, ...],
+    valid_from: dt.date,
+    valid_to: dt.date,
+    legend_defs: dict[str, str],
+    holidays: set[dt.date],
+) -> set[dt.date]:
+    """Evaluate exact active `dt.date` set for a tuple of calendar symbols."""
+    all_days: list[dt.date] = []
+    cur = valid_from
+    while cur <= valid_to:
+        all_days.append(cur)
+        cur += dt.timedelta(days=1)
+
+    base_syms = [s for s in symbols if s in BASE_DOW_SYMBOLS]
+    mod_syms = [s for s in symbols if s not in BASE_DOW_SYMBOLS]
+
+    active: set[dt.date] = set()
+    if base_syms:
+        for d in all_days:
+            iso = d.isoweekday()
+            is_hol = d in holidays
+            match = False
+            for bs in base_syms:
+                if bs == "X" and (1 <= iso <= 5 and not is_hol):
+                    match = True
+                elif bs == "+" and (iso == 7 or is_hol):
+                    match = True
+                elif bs.isdigit() and iso == int(bs):
+                    match = True
+            if match:
+                active.add(d)
+
+    for ms in mod_syms:
+        desc = legend_defs.get(ms)
+        if not desc:
+            raise ValueError(f"Missing PDF legend definition for calendar symbol {ms!r}")
+
+        normalized_desc = " ".join(desc.split())
+        clauses = [
+            c.strip()
+            for c in re.split(r"(?:,|;)\s*(?=(?:ne)?premáva\b)", normalized_desc)
+        ]
+        for clause in clauses:
+            low = clause.lower()
+            dates = parse_slovak_date_list(clause, valid_from, valid_to)
+            if low.startswith("premáva len ") or low.startswith("premáva iba "):
+                active = set(dates) if not base_syms else (active & dates)
+            elif low.startswith("premáva tiež "):
+                active |= dates
+            elif low.startswith("premáva "):
+                active = (active & dates) if base_syms else set(dates)
+            elif low.startswith("nepremáva "):
+                active -= dates
+            else:
+                raise ValueError(f"Unrecognized calendar clause {clause!r} for symbol {ms!r}")
+
+    return active
+
+
+def build_calendar_rows_from_service_dates(
+    service_dates_by_id: dict[str, set[dt.date]],
+    valid_from: dt.date,
+    valid_to: dt.date,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Compact exact date sets into GTFS `calendar.txt` + `calendar_dates.txt` rows.
+
+    Omits all-zero weekly rows from `calendar.txt` and emits `calendar_dates.txt`-only
+    rows when a service runs on too few days to justify a weekly mask.
+    """
+    calendar_rows: list[dict[str, Any]] = []
+    calendar_date_rows: list[dict[str, Any]] = []
+
+    all_days: list[dt.date] = []
+    cur = valid_from
+    while cur <= valid_to:
+        all_days.append(cur)
+        cur += dt.timedelta(days=1)
+
+    start_str = valid_from.strftime("%Y%m%d")
+    end_str = valid_to.strftime("%Y%m%d")
+
+    for service_id, active_dates in service_dates_by_id.items():
+        if not active_dates:
+            raise ValueError(f"Service {service_id!r} evaluated to 0 active dates!")
+
+        dow_flags: dict[int, int] = {}
+        for iso_dow in range(1, 8):
+            dow_days = [d for d in all_days if d.isoweekday() == iso_dow]
+            active_cnt = sum(1 for d in dow_days if d in active_dates)
+            dow_flags[iso_dow] = 1 if active_cnt > (len(dow_days) // 2) else 0
+
+        if any(v == 1 for v in dow_flags.values()):
+            calendar_rows.append(
+                {
+                    "service_id": service_id,
+                    "monday": dow_flags[1],
+                    "tuesday": dow_flags[2],
+                    "wednesday": dow_flags[3],
+                    "thursday": dow_flags[4],
+                    "friday": dow_flags[5],
+                    "saturday": dow_flags[6],
+                    "sunday": dow_flags[7],
+                    "start_date": start_str,
+                    "end_date": end_str,
+                }
+            )
+            for d in all_days:
+                base_on = dow_flags[d.isoweekday()] == 1
+                actual_on = d in active_dates
+                if actual_on and not base_on:
+                    calendar_date_rows.append(
+                        {
+                            "service_id": service_id,
+                            "date": d.strftime("%Y%m%d"),
+                            "exception_type": 1,
+                        }
+                    )
+                elif base_on and not actual_on:
+                    calendar_date_rows.append(
+                        {
+                            "service_id": service_id,
+                            "date": d.strftime("%Y%m%d"),
+                            "exception_type": 2,
+                        }
+                    )
+        else:
+            for d in sorted(active_dates):
+                calendar_date_rows.append(
+                    {
+                        "service_id": service_id,
+                        "date": d.strftime("%Y%m%d"),
+                        "exception_type": 1,
+                    }
+                )
+
+    return calendar_rows, calendar_date_rows
+
+
+def build_gtfs_calendars(
+    book: ParsedTimetableBook,
+    *,
+    holidays: set[dt.date] | None = None,
+    evaluator: Callable[
+        [tuple[str, ...], dt.date, dt.date, dict[str, str], set[dt.date]], set[dt.date]
+    ] = evaluate_service_dates,
+) -> tuple[dict[tuple[str, ...], str], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Build compact GTFS `calendar.txt` + `calendar_dates.txt` rows for all symbol combos."""
+    resolved_holidays = (
+        holidays
+        if holidays is not None
+        else derive_slovak_public_holidays(book.valid_from, book.valid_to, book.legend_definitions)
+    )
+    unique_combos = sorted({t.calendar_symbols for t in book.trips})
+
+    combo_to_service_id: dict[tuple[str, ...], str] = {}
+    service_dates_by_id: dict[str, set[dt.date]] = {}
+
+    for idx, combo in enumerate(unique_combos, 1):
+        clean_tag = "_".join(
+            "plus" if s == "+" else re.sub(r"[^A-Za-z0-9]+", "", s)
+            for s in combo
+        )
+        service_id = f"SVC_{idx:02d}_{clean_tag}"
+        combo_to_service_id[combo] = service_id
+        active_dates = evaluator(
+            combo, book.valid_from, book.valid_to, book.legend_definitions, resolved_holidays
+        )
+        if not active_dates:
+            raise ValueError(f"Calendar combination {combo!r} evaluated to 0 active dates!")
+        service_dates_by_id[service_id] = active_dates
+
+    calendar_rows, calendar_date_rows = build_calendar_rows_from_service_dates(
+        service_dates_by_id, book.valid_from, book.valid_to
+    )
+    return combo_to_service_id, calendar_rows, calendar_date_rows
+
+
+# ---------------------------------------------------------------------------
+# OpenStreetMap Stop & Route Shape Resolution (Overpass API)
+# ---------------------------------------------------------------------------
+
+
+def _compact_osm_payload(
+    payload: dict[str, Any],
+    bbox: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Strip unused OSM tags and out-of-bbox long-distance relations to keep cache compact."""
+    if bbox is not None:
+        min_lat = bbox["min_lat"] - 0.05
+        max_lat = bbox["max_lat"] + 0.05
+        min_lon = bbox["min_lon"] - 0.05
+        max_lon = bbox["max_lon"] + 0.05
+    else:
+        min_lat = min_lon = -999.0
+        max_lat = max_lon = 999.0
+
+    compact_els: list[dict[str, Any]] = []
+    for el in payload.get("elements", []):
+        etype = el.get("type")
+        raw_tags = el.get("tags") or {}
+        tags = {k: v for k, v in raw_tags.items() if k in _KEPT_OSM_TAGS}
+
+        if etype == "relation":
+            net = str(tags.get("network") or "").lower()
+            op = str(tags.get("operator") or "").lower()
+            if "flixbus" in net or "flixbus" in op:
+                continue
+            members = []
+            out_of_box = False
+            for m in el.get("members", []):
+                if m.get("type") != "way":
+                    continue
+                geom = m.get("geometry")
+                if not isinstance(geom, list) or len(geom) < 2:
+                    continue
+                pts = []
+                for p in geom:
+                    plat, plon = round(float(p["lat"]), 6), round(float(p["lon"]), 6)
+                    if bbox is not None and not (min_lat <= plat <= max_lat and min_lon <= plon <= max_lon):
+                        out_of_box = True
+                        break
+                    pts.append({"lat": plat, "lon": plon})
+                if out_of_box:
+                    break
+                members.append({"type": "way", "role": m.get("role", ""), "geometry": pts})
+            if out_of_box or not members:
+                continue
+            compact_els.append({"type": "relation", "id": el.get("id"), "tags": tags, "members": members})
+        elif etype == "way":
+            entry: dict[str, Any] = {"type": "way", "id": el.get("id"), "tags": tags}
+            if isinstance(el.get("center"), dict):
+                entry["center"] = {
+                    "lat": round(float(el["center"]["lat"]), 6),
+                    "lon": round(float(el["center"]["lon"]), 6),
+                }
+            if isinstance(el.get("geometry"), list):
+                entry["geometry"] = [
+                    {"lat": round(float(p["lat"]), 6), "lon": round(float(p["lon"]), 6)}
+                    for p in el["geometry"]
+                ]
+            compact_els.append(entry)
+        elif etype == "node":
+            if "lat" in el and "lon" in el:
+                compact_els.append(
+                    {
+                        "type": "node",
+                        "id": el.get("id"),
+                        "lat": round(float(el["lat"]), 6),
+                        "lon": round(float(el["lon"]), 6),
+                        "tags": tags,
+                    }
+                )
+
+    return {"elements": compact_els}
+
+
+def _read_osm_cache(cache_path: Path) -> dict[str, Any]:
+    raw = cache_path.read_bytes()
+    if cache_path.suffix == ".gz" or raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return json.loads(raw.decode("utf-8"))
+
+
+def _write_osm_cache(cache_path: Path, payload: dict[str, Any]) -> None:
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if cache_path.suffix == ".gz":
+        buf = io.BytesIO()
+        with gzip.GzipFile(filename="osm.json", mode="wb", fileobj=buf, compresslevel=9, mtime=0) as gz:
+            gz.write(serialized)
+        cache_path.write_bytes(buf.getvalue())
+    else:
+        cache_path.write_bytes(serialized)
+
+
+def fetch_osm_bundle(
+    bbox: dict[str, float],
+    *,
+    extra_feature_names: Sequence[str] = (),
+    route_modes: Sequence[str] = ("bus",),
+    overpass_urls: Sequence[str] = DEFAULT_OVERPASS_URLS,
+    timeout_sec: float = 45.0,
+) -> dict[str, Any]:
+    """Fetch stops, auxiliary named features, transit route relations, and streets in one Overpass call."""
+    import time
+
+    b_str = f"{bbox['min_lat']},{bbox['min_lon']},{bbox['max_lat']},{bbox['max_lon']}"
+    extra_clauses = ""
+    for feat in extra_feature_names:
+        escaped = str(feat).replace("\\", "\\\\").replace('"', '\\"')
+        extra_clauses += f'nwr["name"="{escaped}"]({b_str});'
+
+    modes = [str(m).strip().lower() for m in route_modes if str(m).strip()]
+    if not modes:
+        modes = ["bus"]
+    if len(modes) == 1:
+        route_filter = f'["route"="{modes[0]}"]'
+    else:
+        route_filter = f'["route"~"^({"|".join(modes)})$"]'
+
+    query = (
+        f"[out:json][timeout:{int(timeout_sec)}];"
+        f"("
+        f'node["highway"="bus_stop"]({b_str});'
+        f'node["public_transport"="platform"]({b_str});'
+        f'way["public_transport"="platform"]({b_str});'
+        f'node["public_transport"="stop_position"]({b_str});'
+        f'node["railway"~"^(station|halt)$"]({b_str});'
+        f"{extra_clauses}"
+        f");"
+        f"out center tags;"
+        f'relation["type"="route"]{route_filter}["network"!~"Flixbus",i]({b_str});'
+        f"out geom;"
+        f'way["highway"~"^(trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|busway|trunk_link|primary_link|secondary_link|tertiary_link)$"]({b_str});'
+        f"out geom tags;"
+    )
+
+    headers = {"User-Agent": OVERPASS_USER_AGENT, "Accept": "application/json"}
+    errors: list[str] = []
+    with requests.Session() as http:
+        for attempt, url in enumerate(overpass_urls, 1):
+            if attempt > 1:
+                time.sleep(1.5)
+            try:
+                resp = http.post(url, data={"data": query}, headers=headers, timeout=timeout_sec)
+                resp.raise_for_status()
+                payload = resp.json()
+                elements = payload.get("elements")
+                if not isinstance(elements, list) or not elements:
+                    raise ValueError("Empty Overpass elements response")
+                logger.info("Fetched %d OSM elements from %s", len(elements), url)
+                return _compact_osm_payload(payload, bbox)
+            except Exception as exc:
+                errors.append(f"{url}: {exc}")
+                logger.warning("Overpass fetch failed on %s: %s", url, exc)
+
+    raise RuntimeError(f"All Overpass mirrors failed: {'; '.join(errors)}")
+
+
+def resolve_stops_from_osm(
+    stop_names: Sequence[str],
+    osm_payload: dict[str, Any],
+    *,
+    stop_id_prefix: str = "mhd_",
+    city_prefixes: Sequence[str] = (),
+    stop_aliases: dict[str, str] | None = None,
+    extra_feature_keys: dict[str, str] | None = None,
+) -> dict[str, ResolvedStop]:
+    """Deterministically resolve every timetable stop name to OSM coordinates."""
+    exact_index: dict[str, list[tuple[float, float, bool, int]]] = collections.defaultdict(list)
+    stripped_index: dict[str, list[tuple[float, float, bool, int]]] = collections.defaultdict(list)
+
+    aliases = stop_aliases or {}
+    raw_feat_map = extra_feature_keys or {}
+    norm_feat_map = {normalize_stop_name(k): v for k, v in raw_feat_map.items()}
+    norm_city_prefixes = [
+        f"{normalize_stop_name(cp)} "
+        for cp in city_prefixes
+        if normalize_stop_name(cp)
+    ]
+
+    for el in osm_payload.get("elements", []):
+        if el.get("type") == "relation" and el.get("tags", {}).get("type") == "route":
+            continue
+        tags = el.get("tags") or {}
+        raw_name = str(tags.get("name") or "")
+        feat_key = raw_feat_map.get(raw_name) or norm_feat_map.get(normalize_stop_name(raw_name))
+
+        if (
+            el.get("type") == "way"
+            and tags.get("highway")
+            and tags.get("public_transport") != "platform"
+            and not feat_key
+        ):
+            continue
+
+        lat = el.get("lat")
+        lon = el.get("lon")
+        if lat is None or lon is None:
+            center = el.get("center")
+            if isinstance(center, dict):
+                lat = center.get("lat")
+                lon = center.get("lon")
+            elif isinstance(el.get("geometry"), list) and el["geometry"]:
+                pts = el["geometry"]
+                lat = sum(p["lat"] for p in pts) / len(pts)
+                lon = sum(p["lon"] for p in pts) / len(pts)
+        if lat is None or lon is None:
+            continue
+
+        lat_f, lon_f = float(lat), float(lon)
+        is_transit_stop = bool(
+            tags.get("highway") == "bus_stop"
+            or tags.get("public_transport") in ("platform", "stop_position")
+            or tags.get("railway") in ("station", "halt")
+        )
+        is_platform = bool(
+            tags.get("highway") == "bus_stop"
+            or tags.get("public_transport") == "platform"
+            or tags.get("railway") in ("station", "halt")
+        )
+        wc_tag = str(tags.get("wheelchair") or "").strip().lower()
+        wc_val = 1 if wc_tag == "yes" else (2 if wc_tag == "no" else 0)
+
+        if not is_transit_stop:
+            if feat_key:
+                exact_index[feat_key].append((lat_f, lon_f, True, wc_val))
+            continue
+
+        for tag_key in ("name", "alt_name", "official_name", "old_name", "loc_name"):
+            val = tags.get(tag_key)
+            if not val:
+                continue
+            nk = normalize_stop_name(val)
+            if not nk:
+                continue
+            exact_index[nk].append((lat_f, lon_f, is_platform, wc_val))
+            for prefix_sp in norm_city_prefixes:
+                if nk.startswith(prefix_sp):
+                    sub = nk[len(prefix_sp):].strip()
+                    if sub:
+                        stripped_index[sub].append((lat_f, lon_f, is_platform, wc_val))
+
+    resolved: dict[str, ResolvedStop] = {}
+    missing: list[str] = []
+
+    for sname in stop_names:
+        nk = normalize_stop_name(sname)
+        lookup_key = aliases.get(nk, nk)
+
+        cands = exact_index.get(lookup_key) or stripped_index.get(lookup_key) or []
+        if not cands:
+            missing.append(sname)
+            continue
+
+        plat_cands = [c for c in cands if c[2]] or cands
+
+        med_lat = sorted(c[0] for c in plat_cands)[len(plat_cands) // 2]
+        med_lon = sorted(c[1] for c in plat_cands)[len(plat_cands) // 2]
+        clustered = [
+            c for c in plat_cands
+            if haversine_m((c[0], c[1]), (med_lat, med_lon)) <= 350.0
+        ] or plat_cands
+
+        avg_lat = round(sum(c[0] for c in clustered) / len(clustered), 6)
+        avg_lon = round(sum(c[1] for c in clustered) / len(clustered), 6)
+        wc_boarding = 1 if any(c[3] == 1 for c in clustered) else 0
+
+        resolved[sname] = ResolvedStop(
+            stop_id=make_stop_id(sname, prefix=stop_id_prefix),
+            stop_name=sname,
+            stop_lat=avg_lat,
+            stop_lon=avg_lon,
+            wheelchair_boarding=wc_boarding,
+        )
+
+    if missing:
+        raise ValueError(f"Unresolved MHD stops in OSM ({len(missing)}): {missing}")
+
+    return resolved
+
+
+class _OsmRoadRouter:
+    """Deterministic shortest-path road router over OpenStreetMap highway ways."""
+
+    _CLASS_WEIGHT: dict[str, float] = {
+        "busway": 0.90,
+        "trunk": 1.00,
+        "trunk_link": 1.02,
+        "primary": 1.00,
+        "primary_link": 1.02,
+        "secondary": 1.00,
+        "secondary_link": 1.02,
+        "tertiary": 1.02,
+        "tertiary_link": 1.04,
+        "unclassified": 1.06,
+        "residential": 1.10,
+        "living_street": 1.30,
+        "service": 1.25,
+    }
+
+    def __init__(self, osm_elements: Sequence[dict[str, Any]]) -> None:
+        self.coords: list[tuple[float, float]] = []
+        self._node_idx: dict[tuple[int, int], int] = {}
+        self.adj: list[list[tuple[int, float]]] = []
+        self.segments: list[tuple[int, int, int, float]] = []
+
+        for el in osm_elements:
+            if el.get("type") != "way":
+                continue
+            tags = el.get("tags") or {}
+            hw = str(tags.get("highway") or "").strip().lower()
+            if hw not in self._CLASS_WEIGHT:
+                continue
+            if tags.get("public_transport") == "platform":
+                continue
+            bus_tag = str(tags.get("bus") or tags.get("psv") or "").strip().lower()
+            access_tag = str(tags.get("access") or "").strip().lower()
+            service_tag = str(tags.get("service") or "").strip().lower()
+            if hw == "service":
+                if service_tag in ("driveway", "parking_aisle") and bus_tag not in ("yes", "designated"):
+                    continue
+                if access_tag in ("private", "no") and bus_tag not in ("yes", "designated"):
+                    continue
+
+            geom = el.get("geometry")
+            if not isinstance(geom, list) or len(geom) < 2:
+                continue
+
+            w_mul = self._CLASS_WEIGHT[hw]
+            oneway = str(tags.get("oneway") or "").strip().lower()
+            oneway_bus = str(tags.get("oneway:bus") or tags.get("oneway:psv") or "").strip().lower()
+            is_roundabout = str(tags.get("junction") or "").strip().lower() in ("roundabout", "circular")
+
+            allow_fwd = oneway != "-1"
+            allow_rev = True
+            if oneway in ("yes", "1", "true") or is_roundabout:
+                allow_rev = oneway_bus == "no" or bus_tag in ("opposite", "opposite_lane")
+            if oneway == "-1":
+                allow_rev = True
+                allow_fwd = oneway_bus == "no"
+
+            way_id = int(el.get("id", 0))
+            pts = [self._intern(float(p["lat"]), float(p["lon"])) for p in geom]
+            for i in range(len(pts) - 1):
+                u, v = pts[i], pts[i + 1]
+                if u == v:
+                    continue
+                dist = haversine_m(self.coords[u], self.coords[v])
+                cost = max(0.5, dist * w_mul)
+                if allow_fwd:
+                    self.adj[u].append((v, cost))
+                    self.segments.append((u, v, way_id, w_mul))
+                if allow_rev:
+                    self.adj[v].append((u, cost))
+                    self.segments.append((v, u, -way_id, w_mul))
+
+    def _intern(self, lat: float, lon: float) -> int:
+        key = (int(round(lat * 1_000_000)), int(round(lon * 1_000_000)))
+        idx = self._node_idx.get(key)
+        if idx is None:
+            idx = len(self.coords)
+            self._node_idx[key] = idx
+            self.coords.append((round(lat, 6), round(lon, 6)))
+            self.adj.append([])
+        return idx
+
+    def snap_stop_candidates(
+        self, lat: float, lon: float, max_dist_m: float = 85.0
+    ) -> list[tuple[float, tuple[float, float], int, int, float, float]]:
+        """Return up to 4 closest distinct-way road projections."""
+        cos_lat = math.cos(math.radians(lat))
+        m_per_lat = 111_194.93
+        m_per_lon = m_per_lat * cos_lat
+        best_by_way: dict[int, tuple[float, tuple[float, float], int, int, float, float]] = {}
+
+        lat_pad = max_dist_m / m_per_lat
+        lon_pad = max_dist_m / max(20_000.0, m_per_lon)
+
+        for u, v, way_key, w_mul in self.segments:
+            ulat, ulon = self.coords[u]
+            vlat, vlon = self.coords[v]
+            if (
+                max(ulat, vlat) < lat - lat_pad
+                or min(ulat, vlat) > lat + lat_pad
+                or max(ulon, vlon) < lon - lon_pad
+                or min(ulon, vlon) > lon + lon_pad
+            ):
+                continue
+            dx = (vlon - ulon) * m_per_lon
+            dy = (vlat - ulat) * m_per_lat
+            px = (lon - ulon) * m_per_lon
+            py = (lat - ulat) * m_per_lat
+            lsq = dx * dx + dy * dy
+            t = 0.0 if lsq <= 1e-9 else max(0.0, min(1.0, (px * dx + py * dy) / lsq))
+            perp = math.hypot(px - t * dx, py - t * dy)
+            if perp > max_dist_m:
+                continue
+            plat = round(ulat + t * (vlat - ulat), 6)
+            plon = round(ulon + t * (vlon - ulon), 6)
+            seg_len = math.sqrt(lsq)
+            to_v_cost = (1.0 - t) * seg_len * w_mul
+            from_u_cost = t * seg_len * w_mul
+            prev = best_by_way.get(way_key)
+            if prev is None or perp < prev[0]:
+                best_by_way[way_key] = (perp, (plat, plon), u, v, to_v_cost, from_u_cost)
+
+        ranked = sorted(best_by_way.values(), key=lambda x: x[0])
+        if not ranked:
+            return []
+        min_d = ranked[0][0]
+        return [c for c in ranked if c[0] <= max(45.0, min_d + 30.0)][:4]
+
+    def route_stop_chain(
+        self, stop_coords: Sequence[tuple[float, float]]
+    ) -> tuple[tuple[float, float], ...] | None:
+        """Route an ordered chain of stops along the OSM road network."""
+        if len(stop_coords) < 2 or not self.segments:
+            return None
+
+        snaps = [self.snap_stop_candidates(lat, lon) for lat, lon in stop_coords]
+        if any(not s for s in snaps):
+            return None
+
+        n_stops = len(stop_coords)
+        leg_polylines: list[list[list[tuple[float, float]]]] = []
+        dp_cost = [c[0] * 1.5 for c in snaps[0]]
+        dp_prev: list[list[int]] = []
+
+        for step in range(n_stops - 1):
+            src_cands = snaps[step]
+            dst_cands = snaps[step + 1]
+            straight_m = haversine_m(stop_coords[step], stop_coords[step + 1])
+            max_search_cost = max(1200.0, straight_m * 4.5)
+
+            next_cost = [float("inf")] * len(dst_cands)
+            back_ptr = [0] * len(dst_cands)
+            chosen_leg_for_dst: list[list[tuple[float, float]]] = [[] for _ in dst_cands]
+
+            for s_idx, sc in enumerate(src_cands):
+                if dp_cost[s_idx] == float("inf"):
+                    continue
+                _, s_proj, s_u, s_v, s_to_v, s_from_u = sc
+
+                dist_map: dict[int, float] = {s_v: s_to_v}
+                parent_map: dict[int, int] = {}
+                pq: list[tuple[float, int]] = [(s_to_v, s_v)]
+                targets_u = {dc[2] for dc in dst_cands}
+                settled_targets: set[int] = set()
+
+                while pq:
+                    d_cur, node = heapq.heappop(pq)
+                    if d_cur > max_search_cost:
+                        break
+                    if d_cur > dist_map.get(node, float("inf")):
+                        continue
+                    if node in targets_u:
+                        settled_targets.add(node)
+                        if len(settled_targets) == len(targets_u):
+                            break
+                    for nxt, w in self.adj[node]:
+                        nd = d_cur + w
+                        if nd < dist_map.get(nxt, float("inf")) and nd <= max_search_cost:
+                            dist_map[nxt] = nd
+                            parent_map[nxt] = node
+                            heapq.heappush(pq, (nd, nxt))
+
+                for d_idx, dc in enumerate(dst_cands):
+                    d_perp, d_proj, d_u, d_v, _, d_from_u = dc
+                    if s_u == d_u and s_v == d_v and d_from_u >= s_from_u:
+                        leg_cost = (d_from_u - s_from_u) + d_perp * 1.5
+                        pts = [s_proj, d_proj]
+                    elif d_u in dist_map:
+                        leg_cost = dist_map[d_u] + d_from_u + d_perp * 1.5
+                        chain_nodes = [d_u]
+                        cur_n = d_u
+                        while cur_n != s_v and cur_n in parent_map:
+                            cur_n = parent_map[cur_n]
+                            chain_nodes.append(cur_n)
+                        chain_nodes.reverse()
+                        pts = [s_proj, *(self.coords[n] for n in chain_nodes), d_proj]
+                    else:
+                        continue
+
+                    total_c = dp_cost[s_idx] + leg_cost
+                    if total_c < next_cost[d_idx]:
+                        next_cost[d_idx] = total_c
+                        back_ptr[d_idx] = s_idx
+                        chosen_leg_for_dst[d_idx] = pts
+
+            if all(c == float("inf") for c in next_cost):
+                best_prev = min(range(len(dp_cost)), key=lambda i: dp_cost[i])
+                for d_idx, dc in enumerate(dst_cands):
+                    next_cost[d_idx] = dp_cost[best_prev] + straight_m * 2.0
+                    back_ptr[d_idx] = best_prev
+                    chosen_leg_for_dst[d_idx] = [src_cands[best_prev][1], dc[1]]
+
+            dp_cost = next_cost
+            dp_prev.append(back_ptr)
+            leg_polylines.append(chosen_leg_for_dst)
+
+        cur_d = min(range(len(dp_cost)), key=lambda i: dp_cost[i])
+        chosen_legs: list[list[tuple[float, float]]] = []
+        for step in range(n_stops - 2, -1, -1):
+            chosen_legs.append(leg_polylines[step][cur_d])
+            cur_d = dp_prev[step][cur_d]
+        chosen_legs.reverse()
+
+        stitched: list[tuple[float, float]] = []
+        for leg in chosen_legs:
+            for pt in leg:
+                rpt = (round(pt[0], 6), round(pt[1], 6))
+                if not stitched or stitched[-1] != rpt:
+                    stitched.append(rpt)
+
+        return tuple(stitched) if len(stitched) >= 2 else None
+
+
+def _max_stop_distance_to_polyline_m(
+    stop_coords: Sequence[tuple[float, float]],
+    polyline_coords: Sequence[tuple[float, float]],
+) -> float:
+    poly = _PreparedPolyline(
+        OsmRelationCandidate(
+            relation_id="verify",
+            refs=("V",),
+            osm_mode="bus",
+            coords=tuple(polyline_coords),
+        )
+    )
+    return max(
+        min(h[0] for h in poly.project_stop_candidates(lat, lon))
+        for lat, lon in stop_coords
+    )
+
+
+def build_osm_shapes_for_trips(
+    trips: Sequence[ParsedTrip],
+    stops_by_name: dict[str, ResolvedStop],
+    osm_payload: dict[str, Any],
+    *,
+    shape_prefix: str = "shp_",
+    route_types: dict[str, int] | None = None,
+    max_validator_stop_dist_m: float = 98.0,
+) -> tuple[dict[int, str], list[dict[str, Any]]]:
+    """Build street-accurate `shapes.txt` from OSM route relations + OSM highway router."""
+    elements = osm_payload.get("elements", [])
+    relations = [
+        el for el in elements
+        if el.get("type") == "relation" and el.get("tags", {}).get("type") == "route"
+    ]
+    candidates = extract_candidates_from_elements(relations)
+    by_ref: dict[str, list[Any]] = collections.defaultdict(list)
+    for cand in candidates:
+        for ref in cand.refs:
+            by_ref[ref].append(cand)
+
+    road_router = _OsmRoadRouter(elements)
+
+    pattern_groups: dict[tuple[str, int, int, tuple[str, ...]], list[int]] = collections.defaultdict(list)
+    for idx, t in enumerate(trips):
+        sids = tuple(stops_by_name[st.stop_name].stop_id for st in t.stop_times)
+        gtfs_rt = (
+            route_types[t.route_short_name]
+            if route_types is not None and t.route_short_name in route_types
+            else getattr(t, "route_type", 3)
+        )
+        pattern_groups[(t.route_short_name, t.direction_id, gtfs_rt, sids)].append(idx)
+
+    trip_idx_to_shape_id: dict[int, str] = {}
+    shapes_by_id: dict[str, tuple[tuple[float, float], ...]] = {}
+
+    for (r_short, dir_id, gtfs_rt, sids), trip_indices in sorted(pattern_groups.items()):
+        sample_trip = trips[trip_indices[0]]
+        scoords = [
+            (stops_by_name[st.stop_name].stop_lat, stops_by_name[st.stop_name].stop_lon)
+            for st in sample_trip.stop_times
+        ]
+
+        chosen_coords: tuple[tuple[float, float], ...] | None = None
+        source_tag = "rel"
+
+        norm_ref = normalize_route_ref(r_short)
+        ref_cands = by_ref.get(norm_ref, [])
+        if ref_cands:
+            match = match_pattern_to_candidates(
+                stop_coords=scoords,
+                gtfs_route_type=gtfs_rt,
+                candidates=ref_cands,
+            )
+            if match is not None:
+                max_d = _max_stop_distance_to_polyline_m(scoords, match.trimmed_coords)
+                if max_d <= max_validator_stop_dist_m:
+                    chosen_coords = match.trimmed_coords
+                    source_tag = f"rel_{match.relation_id}"
+
+        if chosen_coords is None:
+            routed = road_router.route_stop_chain(scoords)
+            if routed is not None:
+                max_d = _max_stop_distance_to_polyline_m(scoords, routed)
+                if max_d <= max_validator_stop_dist_m:
+                    chosen_coords = routed
+                    source_tag = "osm_road"
+
+        if chosen_coords is None:
+            continue
+
+        digest = hashlib.sha1(
+            f"{r_short}:{dir_id}:{source_tag}:{','.join(sids)}".encode("utf-8")
+        ).hexdigest()[:10]
+        shape_id = f"{shape_prefix}{r_short}_{dir_id}_{digest}"
+        shapes_by_id[shape_id] = chosen_coords
+        for tidx in trip_indices:
+            trip_idx_to_shape_id[tidx] = shape_id
+
+    shape_rows: list[dict[str, Any]] = []
+    for shape_id in sorted(shapes_by_id):
+        coords = shapes_by_id[shape_id]
+        for seq, (lat, lon) in enumerate(coords, 1):
+            shape_rows.append(
+                {
+                    "shape_id": shape_id,
+                    "shape_pt_lat": f"{lat:.6f}",
+                    "shape_pt_lon": f"{lon:.6f}",
+                    "shape_pt_sequence": seq,
+                }
+            )
+
+    return trip_idx_to_shape_id, shape_rows
+
+
+# ---------------------------------------------------------------------------
+# Deterministic GTFS Package Writer & Validator Runner
+# ---------------------------------------------------------------------------
+
+
+def _write_csv_to_zip(
+    zf: zipfile.ZipFile,
+    filename: str,
+    fieldnames: Sequence[str],
+    rows: Sequence[dict[str, Any]],
+    *,
+    date_time: tuple[int, int, int, int, int, int] = DEFAULT_FIXED_ZIP_DATETIME,
+) -> None:
+    buf = io.StringIO(newline="")
+    writer = csv.DictWriter(buf, fieldnames=fieldnames, lineterminator="\n")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow(row)
+    zinfo = zipfile.ZipInfo(filename=filename, date_time=date_time)
+    zinfo.compress_type = zipfile.ZIP_DEFLATED
+    zf.writestr(zinfo, buf.getvalue().encode("utf-8"))
+
+
+def write_gtfs_zip(
+    output_zip_path: Path,
+    tables: (
+        Sequence[tuple[str, Sequence[str], Sequence[dict[str, Any]]]]
+        | dict[str, tuple[Sequence[str], Sequence[dict[str, Any]]]]
+    ),
+    *,
+    fixed_zip_datetime: tuple[int, int, int, int, int, int] = DEFAULT_FIXED_ZIP_DATETIME,
+    sort_tables: bool = False,
+) -> str:
+    """Write deterministic GTFS CSV tables to `output_zip_path` atomically and return SHA-256."""
+    output_zip_path = Path(output_zip_path)
+    output_zip_path.parent.mkdir(parents=True, exist_ok=True)
+    staging_zip = output_zip_path.with_suffix(".zip.tmp")
+
+    if isinstance(tables, dict):
+        items: list[tuple[str, Sequence[str], Sequence[dict[str, Any]]]] = [
+            (fname, spec[0], spec[1]) for fname, spec in tables.items()
+        ]
+    else:
+        items = list(tables)
+
+    if sort_tables:
+        items.sort(key=lambda entry: entry[0])
+
+    with zipfile.ZipFile(staging_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for filename, fieldnames, rows in items:
+            _write_csv_to_zip(zf, filename, fieldnames, rows, date_time=fixed_zip_datetime)
+
+    os.replace(staging_zip, output_zip_path)
+    return hashlib.sha256(output_zip_path.read_bytes()).hexdigest()
+
+
+def run_gtfs_validator(
+    gtfs_zip_path: Path,
+    validator_jar_path: Path,
+    report_dir: Path,
+    *,
+    java_bin: str = "java",
+    country_code: str = "SK",
+) -> dict[str, Any]:
+    """Execute official MobilityData `gtfs-validator` CLI and summarize `report.json`."""
+    report_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        java_bin,
+        "-jar",
+        str(validator_jar_path),
+        "-i",
+        str(gtfs_zip_path),
+        "-o",
+        str(report_dir),
+        "-c",
+        country_code,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"gtfs-validator exited with code {proc.returncode}:\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+
+    report_json = json.loads((report_dir / "report.json").read_text(encoding="utf-8"))
+    notices = report_json.get("notices", [])
+    by_severity: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for n in notices:
+        by_severity[str(n.get("severity", "UNKNOWN"))].append(
+            {"code": n.get("code"), "totalNotices": n.get("totalNotices")}
+        )
+    return {
+        "errors": by_severity.get("ERROR", []),
+        "warnings": by_severity.get("WARNING", []),
+        "infos": by_severity.get("INFO", []),
+    }
+
+
+__all__ = [
+    "AGENCY_LANG",
+    "AGENCY_TIMEZONE",
+    "BASE_DOW_SYMBOLS",
+    "BROWSER_HEADERS",
+    "DEFAULT_FIXED_ZIP_DATETIME",
+    "DEFAULT_OVERPASS_URLS",
+    "FEED_LANG",
+    "LOWERCASE_CONTINUATION_WORDS",
+    "MINEDU_2026_2027_COMMON_HOLIDAY_RANGES",
+    "MINEDU_2026_2027_SPRING_HOLIDAYS_BY_KRAJ",
+    "NON_CALENDAR_TT_SYMBOLS",
+    "OVERPASS_USER_AGENT",
+    "PDF_USER_AGENT",
+    "PRESERVED_UPPERCASE_TOKENS",
+    "SLOVAK_FIXED_HOLIDAYS_DM",
+    "OsmRelationCandidate",
+    "ParsedStopTime",
+    "ParsedTimetableBook",
+    "ParsedTrip",
+    "PdfSpan",
+    "ResolvedStop",
+    "_KEPT_OSM_TAGS",
+    "_OsmRoadRouter",
+    "_compact_osm_payload",
+    "_extract_legends_and_wheelchair",
+    "_extract_page_spans",
+    "_max_stop_distance_to_polyline_m",
+    "_parse_slovak_date_list",
+    "_parse_validity_dates",
+    "_read_osm_cache",
+    "_resolve_day_month_in_window",
+    "_write_csv_to_zip",
+    "_write_osm_cache",
+    "browser_headers",
+    "build_calendar_rows_from_service_dates",
+    "build_gtfs_calendars",
+    "build_osm_shapes_for_trips",
+    "derive_slovak_public_holidays",
+    "download_pdf",
+    "evaluate_service_dates",
+    "extract_legends_and_wheelchair",
+    "extract_page_spans",
+    "fetch_osm_bundle",
+    "fix_spaced_carons",
+    "format_gtfs_time",
+    "format_slovak_route_title",
+    "get_minedu_school_holidays_2026_2027",
+    "haversine_m",
+    "make_stop_id",
+    "match_pattern_to_candidates",
+    "normalize_route_long_name",
+    "normalize_route_ref",
+    "normalize_stop_key",
+    "normalize_stop_name",
+    "parse_slovak_date_list",
+    "parse_td_transport_timetable_pdf",
+    "parse_validity_dates",
+    "resolve_stops_from_osm",
+    "route_visual_style",
+    "run_gtfs_validator",
+    "write_gtfs_zip",
+]

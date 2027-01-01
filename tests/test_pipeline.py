@@ -1109,5 +1109,280 @@ def test_data_quality_cleanup_headsign_backfill_and_cross_feed_transfers(tmp_pat
     assert val.stats["quality"]["headsign_coverage_pct"] == 100.0
 
 
+# ---------------------------------------------------------------------------
+# 6. M3 Slovak MHD generated_gtfs registry, WAF headers & min_valid_coords_pct
+# ---------------------------------------------------------------------------
+
+
+def test_regions_json_six_slovak_mhd_generated_gtfs() -> None:
+    from scripts.build_pipeline import GENERATOR_REGISTRY
+
+    repo_root = Path(__file__).resolve().parent.parent
+    cfg = json.loads((repo_root / "config" / "regions.json").read_text(encoding="utf-8"))
+    by_id = {r["id"]: r for r in cfg["regions"]}
+
+    expected = {
+        "sk_trencin_tsk": ("trencin_mhd_pdf_osm", "config/trencin_mhd_osm_cache.json.gz", "mhd_trencin_gtfs.zip", None),
+        "sk_nitra_nsk": ("nitra_mhd_pdf_osm", "config/nitra_mhd_osm_cache.json.gz", "mhd_nitra_gtfs.zip", 80.0),
+        "sk_banska_bystrica_bbsk": (
+            "banska_bystrica_mhd_pdf_osm",
+            "config/banska_bystrica_mhd_osm_cache.json.gz",
+            "mhd_banska_bystrica_gtfs.zip",
+            65.0,
+        ),
+        "sk_trnava_ttsk": ("trnava_mhd_pdf_osm", "config/trnava_mhd_osm_cache.json.gz", "mhd_trnava_gtfs.zip", 75.0),
+        "sk_zilina_zsk": ("martin_mhd_json_osm", "config/martin_mhd_osm_cache.json.gz", "mhd_martin_gtfs.zip", None),
+        "sk_presov_psk": ("poprad_mhd_pdf_osm", "config/poprad_mhd_osm_cache.json.gz", "mhd_poprad_gtfs.zip", 60.0),
+    }
+
+    for rid, (gen_name, cache_rel, artifact, min_coords) in expected.items():
+        reg = by_id[rid]
+        gen_list = reg.get("generated_gtfs") or []
+        assert len(gen_list) == 1, f"{rid} must declare 1 generated_gtfs entry"
+        entry = gen_list[0]
+        assert entry["generator"] == gen_name
+        assert gen_name in GENERATOR_REGISTRY
+        assert entry["osm_cache"] == cache_rel
+        assert (repo_root / cache_rel).exists(), f"Missing committed OSM cache {cache_rel}"
+        assert entry["artifact_filename"] == artifact
+        assert reg.get("min_valid_coords_pct") == min_coords
+
+
+def test_pipeline_generated_gtfs_multi_pdf_registry_smart_skip_and_waf_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scripts.build_pipeline as bp
+    from scripts.mhd_gtfs_common import PDF_USER_AGENT
+
+    cfg = {
+        "schema_version": 1,
+        "release_tag": "data-v1",
+        "regions": [
+            {
+                "id": "sk_trnava_ttsk",
+                "enabled": True,
+                "country": "SK",
+                "timezone": "Europe/Bratislava",
+                "name": {"cs": "Trnava (MHD + ARRIVA)", "sk": "Trnava (MHD + ARRIVA)"},
+                "bbox": {"min_lat": 47.76, "min_lon": 17.00, "max_lat": 48.85, "max_lon": 18.11},
+                "generated_gtfs": [
+                    {
+                        "generator": "trnava_mhd_pdf_osm",
+                        "source_url": "https://arriva.sk/trnava/mestska-doprava/cestovne-poriadky/",
+                        "artifact_filename": "mhd_trnava_gtfs.zip",
+                    }
+                ],
+                "gtfs_urls": ["https://example.test/arriva-trnava.zip"],
+                "min_valid_coords_pct": 75.0,
+                "smoke_test_stop": "sihot",
+                "db_filename": "region_sk_trnava_ttsk.db.gz",
+            }
+        ],
+    }
+    cfg_path = tmp_path / "regions_gen.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    regional_zip_bytes = make_gtfs_zip(tmp_path / "reg.zip", sample_cz_sk_gtfs_files()).read_bytes()
+    mhd_zip_bytes = make_gtfs_zip(tmp_path / "mhd.zip", _sample_second_feed_colliding_ids()).read_bytes()
+    pdf1_bytes = b"%PDF-1.4\n%trnava-line-1\n"
+    pdf2_bytes = b"%PDF-1.4\n%trnava-line-2\n"
+    index_html = b'<a href="/files/207101.pdf">1</a><a href="/files/207102.pdf">2</a>'
+
+    monkeypatch.setattr(
+        bp,
+        "discover_trnava_pdf_urls",
+        lambda _html, base: [
+            "https://arriva.sk/files/207101.pdf",
+            "https://arriva.sk/files/207102.pdf",
+        ],
+    )
+
+    gen_calls: list[dict[str, Any]] = []
+
+    def fake_gen_trnava(*, output_zip_path: Path, source_paths: list[Path], source_url: str, **_kw: Any) -> dict[str, Any]:
+        gen_calls.append({"source_paths": [p.name for p in source_paths], "source_url": source_url})
+        assert len(source_paths) == 2
+        assert all(p.exists() for p in source_paths)
+        output_zip_path.write_bytes(mhd_zip_bytes)
+        return {"output_zip": str(output_zip_path)}
+
+    monkeypatch.setattr(bp, "generate_trnava_mhd_gtfs", fake_gen_trnava)
+
+    ref_date = dt.date(2026, 6, 1)
+
+    # --- Run 1: Initial build with WAF browser headers and single-pass PDF download ---
+    recorded_gets: list[tuple[str, dict[str, str] | None]] = []
+
+    def s1_get(url: str, **kw: Any) -> FakeResponse:
+        recorded_gets.append((url, kw.get("headers")))
+        if url.endswith("/"):
+            return FakeResponse(body=index_html)
+        if url.endswith("207101.pdf"):
+            return FakeResponse(headers={"ETag": '"pdf1-v1"'}, body=pdf1_bytes)
+        if url.endswith("207102.pdf"):
+            return FakeResponse(headers={"ETag": '"pdf2-v1"'}, body=pdf2_bytes)
+        return FakeResponse(headers={"ETag": '"reg-v1"'}, body=regional_zip_bytes)
+
+    s1 = MagicMock(spec=requests.Session)
+    s1.headers = {}
+    s1.get.side_effect = s1_get
+
+    out1 = tmp_path / "out1"
+    manifest1, statuses1, code1 = run_pipeline(
+        config_path=cfg_path,
+        out_dir=out1,
+        reference_date=ref_date,
+        session=s1,
+    )
+    assert code1 == 0
+    assert statuses1 == {"sk_trnava_ttsk": "rebuilt"}
+    assert len(gen_calls) == 1
+    assert gen_calls[0]["source_paths"] == ["207101.pdf", "207102.pdf"]
+    assert (out1 / "mhd_trnava_gtfs.zip").exists()
+    assert (out1 / "mhd_trnava_gtfs.zip").read_bytes() == mhd_zip_bytes
+    assert (out1 / "region_sk_trnava_ttsk.db.gz").exists()
+
+    # Confirm index + PDF requests carry browser WAF User-Agent and Accept, and each PDF was fetched once
+    pdf_gets = [(u, h) for u, h in recorded_gets if u.endswith(".pdf")]
+    assert len(pdf_gets) == 2
+    for _u, hdrs in pdf_gets:
+        assert hdrs is not None
+        assert hdrs["User-Agent"] == PDF_USER_AGENT
+        assert "application/pdf" in hdrs["Accept"]
+    idx_gets = [(u, h) for u, h in recorded_gets if u.endswith("/")]
+    assert len(idx_gets) == 1
+    assert idx_gets[0][1]["User-Agent"] == PDF_USER_AGENT
+    assert "text/html" in idx_gets[0][1]["Accept"]
+
+    entry1 = manifest1["regions"]["sk_trnava_ttsk"]
+    assert entry1["source_etag"] == '"pdf1-v1"|"pdf2-v1"|"reg-v1"'
+
+    # --- Run 2: HEAD Smart Skip on combined multi-PDF ETags + regional ETag ---
+    recorded_heads: list[tuple[str, dict[str, str] | None]] = []
+
+    def s2_head(url: str, **kw: Any) -> FakeResponse:
+        recorded_heads.append((url, kw.get("headers")))
+        if url.endswith("207101.pdf"):
+            return FakeResponse(headers={"ETag": '"pdf1-v1"'})
+        if url.endswith("207102.pdf"):
+            return FakeResponse(headers={"ETag": '"pdf2-v1"'})
+        return FakeResponse(headers={"ETag": '"reg-v1"'})
+
+    def s2_get(url: str, **kw: Any) -> FakeResponse:
+        if url.endswith("/"):
+            return FakeResponse(body=index_html)
+        raise AssertionError(f"Unexpected GET on Smart Skip: {url}")
+
+    s2 = MagicMock(spec=requests.Session)
+    s2.headers = {}
+    s2.head.side_effect = s2_head
+    s2.get.side_effect = s2_get
+
+    out2 = tmp_path / "out2"
+    _, statuses2, code2 = run_pipeline(
+        config_path=cfg_path,
+        out_dir=out2,
+        previous_manifest_path=out1 / "manifest.json",
+        reference_date=ref_date,
+        session=s2,
+    )
+    assert code2 == 0
+    assert statuses2 == {"sk_trnava_ttsk": "skipped_head"}
+    assert len(gen_calls) == 1
+    pdf_heads = [h for u, h in recorded_heads if u.endswith(".pdf")]
+    assert len(pdf_heads) == 2
+    assert all(h is not None and h["User-Agent"] == PDF_USER_AGENT for h in pdf_heads)
+
+    # --- Run 3: ETag changed on PDF 2, identical bytes -> skipped_sha256 ---
+    def s3_head(url: str, **kw: Any) -> FakeResponse:
+        if url.endswith("207101.pdf"):
+            return FakeResponse(headers={"ETag": '"pdf1-v1"'})
+        if url.endswith("207102.pdf"):
+            return FakeResponse(headers={"ETag": '"pdf2-v2"'})
+        return FakeResponse(headers={"ETag": '"reg-v1"'})
+
+    def s3_get(url: str, **kw: Any) -> FakeResponse:
+        if url.endswith("/"):
+            return FakeResponse(body=index_html)
+        if url.endswith("207101.pdf"):
+            return FakeResponse(headers={"ETag": '"pdf1-v1"'}, body=pdf1_bytes)
+        if url.endswith("207102.pdf"):
+            return FakeResponse(headers={"ETag": '"pdf2-v2"'}, body=pdf2_bytes)
+        return FakeResponse(headers={"ETag": '"reg-v1"'}, body=regional_zip_bytes)
+
+    s3 = MagicMock(spec=requests.Session)
+    s3.headers = {}
+    s3.head.side_effect = s3_head
+    s3.get.side_effect = s3_get
+
+    out3 = tmp_path / "out3"
+    manifest3, statuses3, code3 = run_pipeline(
+        config_path=cfg_path,
+        out_dir=out3,
+        previous_manifest_path=out1 / "manifest.json",
+        reference_date=ref_date,
+        session=s3,
+    )
+    assert code3 == 0
+    assert statuses3 == {"sk_trnava_ttsk": "skipped_sha256"}
+    assert len(gen_calls) == 1
+    assert manifest3["regions"]["sk_trnava_ttsk"]["source_etag"] == '"pdf1-v1"|"pdf2-v2"|"reg-v1"'
+
+
+def test_validate_db_min_valid_coords_pct_thresholds(tmp_path: Path) -> None:
+    files = sample_cz_sk_gtfs_files()
+    # 5 stops total, 1 with out-of-bounds (0.0, 0.0) -> 80.0% valid coordinates
+    files["stops.txt"] = (
+        "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station,platform_code,zone_id,wheelchair_boarding\n"
+        "S_CESKA,Česká,49.19721987,16.60543219,0,P_CESKA,1,100,1\n"
+        "P_CESKA,Česká,49.19722000,16.60543000,1,,,100,1\n"
+        "S_HLAVNI,Hlavní nádraží,49.19055555,16.61299999,0,,2,100,1\n"
+        "S_TRENCIN,Trenčín,48.89451999,18.04436111,0,,A,1,2\n"
+        "S_ZERO,Nitra nula,0.0,0.0,0,,1,1,1\n"
+    )
+    gtfs_zip = make_gtfs_zip(tmp_path / "coords80.zip", files)
+
+    db_default = tmp_path / "coords80_default.db"
+    build_gtfs_sqlite(gtfs_zip, db_default, region_id="sk_unknown_default")
+    ref_date = dt.date(2026, 6, 1)
+
+    # Default threshold (90.0%) fails when valid_coords_pct == 80.0%
+    res_def = validate_database(db_default, smoke_test_stop="ceska", reference_date=ref_date)
+    assert not res_def.ok
+    assert res_def.stats["quality"]["valid_coords_pct"] == 80.0
+    assert res_def.stats["quality"]["min_valid_coords_pct"] == 90.0
+    assert any("min required 90.0%" in e for e in res_def.errors)
+
+    # Explicit threshold 75.0% passes with a below-90% warning
+    res_pass = validate_database(
+        db_default,
+        smoke_test_stop="ceska",
+        reference_date=ref_date,
+        min_valid_coords_pct=75.0,
+    )
+    assert res_pass.ok, res_pass.errors
+    assert res_pass.stats["quality"]["min_valid_coords_pct"] == 75.0
+    assert any("below 90%" in w for w in res_pass.warnings)
+
+    # Explicit threshold 85.0% fails because 80.0% < 85.0%
+    res_fail = validate_database(
+        db_default,
+        smoke_test_stop="ceska",
+        reference_date=ref_date,
+        min_valid_coords_pct=85.0,
+    )
+    assert not res_fail.ok
+    assert any("min required 85.0%" in e for e in res_fail.errors)
+
+    # Region-config threshold lookup (sk_nitra_nsk -> 80.0% in config/regions.json) passes at 80.0%
+    db_nitra = tmp_path / "coords80_nitra.db"
+    build_gtfs_sqlite(gtfs_zip, db_nitra, region_id="sk_nitra_nsk")
+    res_nitra = validate_database(db_nitra, smoke_test_stop="ceska", reference_date=ref_date)
+    assert res_nitra.ok, res_nitra.errors
+    assert res_nitra.stats["quality"]["min_valid_coords_pct"] == 80.0
+    assert any("below 90%" in w for w in res_nitra.warnings)
+
+
+
 
 
