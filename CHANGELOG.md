@@ -5,6 +5,13 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.5] - 2027-01-01
+
+### Added
+- **Offline end-to-end tests for the city MHD generators** (`tests/test_nitra_generate_end_to_end.py`, `tests/test_mhd_generators_end_to_end.py`): Nitra, Trenčín, Trnava, Banská Bystrica and Poprad now run the full `generate_*_mhd_gtfs()` orchestration (calendars → OSM stop resolution from the committed Overpass snapshots → shapes → deterministic GTFS ZIP → SQLite build → `validate_database`) and their CLI (`main()`, including `--validator-jar` exit codes) with the PDF parser replaced by synthetic timetables. Also covers the Overpass fetch / cache / fallback paths and PDF download.
+- **Validator safety-gate tests** (`tests/test_validate_db_guards.py`): missing/empty/corrupt DBs, gzip handling, expired feeds (`allow_expired`), invalid-coordinate quality gate, FTS smoke-test failures and CLI exit codes.
+- Coverage of `scripts/` rose from 71 % to 80 % (Nitra 29 → 96 %, Trenčín 29 → 87 %, Trnava 61 → 80 %, Poprad 56 → 77 %, Banská Bystrica 53 → 68 %, `validate_db.py` 76 → 89 %); 104 tests.
+
 ## [0.8.4] - 2027-01-01
 
 ### Changed
