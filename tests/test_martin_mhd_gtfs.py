@@ -27,8 +27,8 @@ from scripts.generate_martin_mhd_gtfs import (
 from scripts.mhd_gtfs_common import (
     ParsedStopTime,
     ParsedTrip,
-    _OsmRoadRouter,
     _compact_osm_payload,
+    _OsmRoadRouter,
     _read_osm_cache,
     _write_osm_cache,
     build_calendar_rows_from_service_dates,

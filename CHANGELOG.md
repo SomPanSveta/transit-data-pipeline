@@ -5,6 +5,13 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.4] - 2027-01-01
+
+### Changed
+- **Code quality tooling:** added `ruff.toml` (pyflakes `F`, pycodestyle `E4/E7/E9`, isort `I`, pyupgrade `UP`, stale-`noqa` `RUF100`) and a `ruff check scripts tests` step to CI; CI now also reports `pytest-cov` coverage (`ruff`, `pytest-cov` added to `requirements-dev.txt`).
+- Cleaned up 70+ findings across `scripts/` and `tests/` with safe auto-fixes only: unused imports, import ordering, deprecated `typing` imports (`collections.abc`), `datetime.UTC`, quoted annotations and redundant `.encode("utf-8")`. No behavior change (75 tests pass, 72 % coverage).
+- The deliberate `sys.path` bootstrap (`E402`) and the generators' helper re-exports (`F401`) are documented as per-file ignores instead of scattered `# noqa` comments.
+
 ## [0.8.3] - 2027-01-01
 
 ### Fixed

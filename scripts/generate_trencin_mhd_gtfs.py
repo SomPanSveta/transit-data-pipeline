@@ -16,14 +16,16 @@ import json
 import logging
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from mhd_gtfs_common import (  # noqa: E402
+from mhd_gtfs_common import (
+    _KEPT_OSM_TAGS,
     AGENCY_LANG,
     AGENCY_TIMEZONE,
     BASE_DOW_SYMBOLS,
@@ -41,12 +43,10 @@ from mhd_gtfs_common import (  # noqa: E402
     ParsedTrip,
     PdfSpan,
     ResolvedStop,
-    _KEPT_OSM_TAGS,
-    _OsmRoadRouter,
-    _compact_osm_payload as _common_compact_osm_payload,
     _extract_legends_and_wheelchair,
     _extract_page_spans,
     _max_stop_distance_to_polyline_m,
+    _OsmRoadRouter,
     _parse_slovak_date_list,
     _parse_validity_dates,
     _read_osm_cache,
@@ -54,11 +54,9 @@ from mhd_gtfs_common import (  # noqa: E402
     _write_csv_to_zip,
     _write_osm_cache,
     build_gtfs_calendars,
-    build_osm_shapes_for_trips as _common_build_osm_shapes_for_trips,
     derive_slovak_public_holidays,
     download_pdf,
     evaluate_service_dates,
-    fetch_osm_bundle as _common_fetch_osm_bundle,
     fix_spaced_carons,
     format_gtfs_time,
     format_slovak_route_title,
@@ -71,11 +69,16 @@ from mhd_gtfs_common import (  # noqa: E402
     normalize_stop_name,
     parse_slovak_date_list,
     parse_td_transport_timetable_pdf,
-    resolve_stops_from_osm as _common_resolve_stops_from_osm,
     route_visual_style,
     run_gtfs_validator,
     write_gtfs_zip,
 )
+from mhd_gtfs_common import _compact_osm_payload as _common_compact_osm_payload
+from mhd_gtfs_common import (
+    build_osm_shapes_for_trips as _common_build_osm_shapes_for_trips,
+)
+from mhd_gtfs_common import fetch_osm_bundle as _common_fetch_osm_bundle
+from mhd_gtfs_common import resolve_stops_from_osm as _common_resolve_stops_from_osm
 
 DEFAULT_PDF_URL = "https://trencin.transdev.sk/wp-content/uploads/2026/12/Trencin-2027.pdf"
 

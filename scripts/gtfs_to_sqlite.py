@@ -27,8 +27,9 @@ import sqlite3
 import sys
 import time
 import zipfile
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any, BinaryIO, Iterator, Sequence
+from typing import Any, BinaryIO
 
 from unidecode import unidecode
 
@@ -963,7 +964,7 @@ def build_gtfs_sqlite(
         if candidate.exists():
             candidate.unlink()
 
-    built_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    built_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     multi_feed = len(zip_paths) > 1
 
     conn = sqlite3.connect(str(output_db_path))

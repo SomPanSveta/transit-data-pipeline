@@ -33,7 +33,6 @@ from scripts.mhd_gtfs_common import (
     make_stop_id,
 )
 
-
 TRNAVA_SAMPLE_LEGENDS: dict[str, str] = {
     "+": "premáva v nedeľu a v štátom uznaný deň pracovného pokoja",
     "6": "premáva v sobotu",

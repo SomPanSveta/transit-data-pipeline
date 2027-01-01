@@ -24,8 +24,9 @@ import logging
 import re
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 from urllib.parse import urljoin
 
 import pymupdf
@@ -35,7 +36,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from mhd_gtfs_common import (  # noqa: E402
+from mhd_gtfs_common import (
     AGENCY_LANG,
     AGENCY_TIMEZONE,
     BASE_DOW_SYMBOLS,
@@ -45,7 +46,6 @@ from mhd_gtfs_common import (  # noqa: E402
     ParsedTimetableBook,
     ParsedTrip,
     ResolvedStop,
-    _compact_osm_payload as _common_compact_osm_payload,
     _read_osm_cache,
     _write_osm_cache,
     browser_headers,
@@ -53,17 +53,20 @@ from mhd_gtfs_common import (  # noqa: E402
     derive_slovak_public_holidays,
     download_pdf,
     evaluate_service_dates,
-    fetch_osm_bundle as _common_fetch_osm_bundle,
     fix_spaced_carons,
     format_gtfs_time,
     format_slovak_route_title,
     normalize_stop_name,
-    resolve_stops_from_osm as _common_resolve_stops_from_osm,
-    build_osm_shapes_for_trips as _common_build_osm_shapes_for_trips,
     route_visual_style,
     run_gtfs_validator,
     write_gtfs_zip,
 )
+from mhd_gtfs_common import _compact_osm_payload as _common_compact_osm_payload
+from mhd_gtfs_common import (
+    build_osm_shapes_for_trips as _common_build_osm_shapes_for_trips,
+)
+from mhd_gtfs_common import fetch_osm_bundle as _common_fetch_osm_bundle
+from mhd_gtfs_common import resolve_stops_from_osm as _common_resolve_stops_from_osm
 
 DEFAULT_INDEX_URL = (
     "https://sadzv.sk/cestovne-poriadky/mestska-hromadna-doprava/mhd-banska-bystrica/"

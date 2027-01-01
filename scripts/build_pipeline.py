@@ -24,8 +24,9 @@ import shutil
 import sys
 import tempfile
 import urllib.parse
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import requests
 
@@ -34,36 +35,30 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from gtfs_to_sqlite import SCHEMA_VERSION, build_gtfs_sqlite  # noqa: E402
-from mhd_gtfs_common import PDF_USER_AGENT, browser_headers  # noqa: E402
-from generate_trencin_mhd_gtfs import (  # noqa: E402
-    DEFAULT_PDF_URL as TRENCIN_DEFAULT_PDF_URL,
-    generate_trencin_mhd_gtfs,
-)
-from generate_nitra_mhd_gtfs import (  # noqa: E402
-    DEFAULT_PDF_URL as NITRA_DEFAULT_PDF_URL,
-    generate_nitra_mhd_gtfs,
-)
-from generate_banska_bystrica_mhd_gtfs import (  # noqa: E402
-    DEFAULT_INDEX_URL as BB_DEFAULT_INDEX_URL,
+from generate_banska_bystrica_mhd_gtfs import DEFAULT_INDEX_URL as BB_DEFAULT_INDEX_URL
+from generate_banska_bystrica_mhd_gtfs import (
     discover_banska_bystrica_pdf_urls,
     generate_banska_bystrica_mhd_gtfs,
 )
-from generate_trnava_mhd_gtfs import (  # noqa: E402
-    DEFAULT_INDEX_URL as TRNAVA_DEFAULT_INDEX_URL,
-    discover_trnava_pdf_urls,
-    generate_trnava_mhd_gtfs,
-)
-from generate_martin_mhd_gtfs import (  # noqa: E402
-    DEFAULT_SOURCE_URL as MARTIN_DEFAULT_SOURCE_URL,
-    generate_martin_mhd_gtfs,
-)
-from generate_poprad_mhd_gtfs import (  # noqa: E402
-    DEFAULT_INDEX_URL as POPRAD_DEFAULT_INDEX_URL,
+from generate_martin_mhd_gtfs import DEFAULT_SOURCE_URL as MARTIN_DEFAULT_SOURCE_URL
+from generate_martin_mhd_gtfs import generate_martin_mhd_gtfs
+from generate_nitra_mhd_gtfs import DEFAULT_PDF_URL as NITRA_DEFAULT_PDF_URL
+from generate_nitra_mhd_gtfs import generate_nitra_mhd_gtfs
+from generate_poprad_mhd_gtfs import DEFAULT_INDEX_URL as POPRAD_DEFAULT_INDEX_URL
+from generate_poprad_mhd_gtfs import (
     discover_poprad_pdf_urls,
     generate_poprad_mhd_gtfs,
 )
-from validate_db import _parse_yyyymmdd, validate_database  # noqa: E402
+from generate_trencin_mhd_gtfs import DEFAULT_PDF_URL as TRENCIN_DEFAULT_PDF_URL
+from generate_trencin_mhd_gtfs import generate_trencin_mhd_gtfs
+from generate_trnava_mhd_gtfs import DEFAULT_INDEX_URL as TRNAVA_DEFAULT_INDEX_URL
+from generate_trnava_mhd_gtfs import (
+    discover_trnava_pdf_urls,
+    generate_trnava_mhd_gtfs,
+)
+from gtfs_to_sqlite import SCHEMA_VERSION, build_gtfs_sqlite
+from mhd_gtfs_common import PDF_USER_AGENT, browser_headers
+from validate_db import _parse_yyyymmdd, validate_database
 
 REPO_ROOT = SCRIPT_DIR.parent
 
@@ -155,7 +150,7 @@ GENERATOR_REGISTRY: dict[str, GeneratorSpec] = {
 
 
 def utc_now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def load_json_file(path: Path) -> dict[str, Any]:
@@ -265,7 +260,7 @@ def download_gtfs(
 def _make_version_string(feed_version: str, valid_from: str, source_sha256: str) -> str:
     if feed_version:
         return feed_version
-    date_part = valid_from or dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d")
+    date_part = valid_from or dt.datetime.now(dt.UTC).strftime("%Y%m%d")
     return f"{date_part}-{source_sha256[:8]}"
 
 
@@ -404,7 +399,7 @@ def process_region(
     generated_specs: list[dict[str, Any]] = list(region_cfg.get("generated_gtfs") or [])
     db_filename = region_cfg.get("db_filename") or f"region_{region_id}.db.gz"
     smoke_stop = region_cfg.get("smoke_test_stop")
-    ref_date = reference_date or dt.datetime.now(dt.timezone.utc).date()
+    ref_date = reference_date or dt.datetime.now(dt.UTC).date()
     region_allow_expired = bool(allow_expired or region_cfg.get("allow_expired", False))
 
     for g_spec in generated_specs:

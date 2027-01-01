@@ -21,8 +21,9 @@ import re
 import statistics
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 import requests
 
@@ -30,7 +31,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from mhd_gtfs_common import (  # noqa: E402
+from mhd_gtfs_common import (
     AGENCY_LANG,
     AGENCY_TIMEZONE,
     DEFAULT_OVERPASS_URLS,
@@ -42,19 +43,21 @@ from mhd_gtfs_common import (  # noqa: E402
     _write_osm_cache,
     browser_headers,
     build_calendar_rows_from_service_dates,
-    build_osm_shapes_for_trips as _common_build_osm_shapes_for_trips,
     derive_slovak_public_holidays,
-    fetch_osm_bundle as _common_fetch_osm_bundle,
     format_gtfs_time,
     get_minedu_school_holidays_2026_2027,
     haversine_m,
     normalize_stop_name,
     parse_slovak_date_list,
-    resolve_stops_from_osm as _common_resolve_stops_from_osm,
     route_visual_style,
     run_gtfs_validator,
     write_gtfs_zip,
 )
+from mhd_gtfs_common import (
+    build_osm_shapes_for_trips as _common_build_osm_shapes_for_trips,
+)
+from mhd_gtfs_common import fetch_osm_bundle as _common_fetch_osm_bundle
+from mhd_gtfs_common import resolve_stops_from_osm as _common_resolve_stops_from_osm
 
 DEFAULT_SOURCE_URL = "https://mhdmt.sk/uploads/timetables.json"
 DEFAULT_OSM_CACHE_PATH = SCRIPT_DIR.parent / "config" / "martin_mhd_osm_cache.json.gz"

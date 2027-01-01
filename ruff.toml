@@ -1,0 +1,16 @@
+# Ruff configuration for transit-data-pipeline (run in CI: `ruff check scripts tests`).
+target-version = "py312"
+extend-exclude = [".venv", "out"]
+
+[lint]
+# E4/E7/E9 = pycodestyle errors (imports, statements, syntax), F = pyflakes (real bugs),
+# I = isort ordering, UP = pyupgrade, RUF100 = stale `# noqa` comments.
+select = ["E4", "E7", "E9", "F", "I", "UP", "RUF100"]
+
+[lint.per-file-ignores]
+# Scripts bootstrap `sys.path` before importing sibling modules so they run both as
+# `python scripts/x.py` and as `import scripts.x` (E402), and the generators intentionally
+# re-export shared helpers so callers/tests can import them from the city module (F401).
+"scripts/*.py" = ["E402"]
+"scripts/generate_*_mhd_gtfs.py" = ["E402", "F401"]
+"scripts/build_pipeline.py" = ["E402", "F401"]

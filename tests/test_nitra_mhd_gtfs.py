@@ -13,8 +13,8 @@ from scripts.generate_nitra_mhd_gtfs import (
     ParsedStopTime,
     ParsedTimetableBook,
     ParsedTrip,
-    _OsmRoadRouter,
     _compact_osm_payload,
+    _OsmRoadRouter,
     _read_osm_cache,
     _write_osm_cache,
     build_gtfs_calendars,
@@ -28,7 +28,6 @@ from scripts.generate_nitra_mhd_gtfs import (
     parse_slovak_date_list,
     resolve_stops_from_osm,
 )
-
 
 NITRA_SAMPLE_LEGENDS: dict[str, str] = {
     "+": "premáva v nedeľu a v štátom uznaný deň pracovného pokoja",

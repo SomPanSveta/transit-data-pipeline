@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import gzip
-import json
 from pathlib import Path
 
 import pytest
@@ -13,8 +11,8 @@ from scripts.generate_trencin_mhd_gtfs import (
     ParsedStopTime,
     ParsedTimetableBook,
     ParsedTrip,
-    _OsmRoadRouter,
     _compact_osm_payload,
+    _OsmRoadRouter,
     _read_osm_cache,
     _write_osm_cache,
     build_gtfs_calendars,
@@ -27,7 +25,6 @@ from scripts.generate_trencin_mhd_gtfs import (
     normalize_stop_key,
     resolve_stops_from_osm,
 )
-
 
 SAMPLE_LEGENDS: dict[str, str] = {
     "+": "premáva v nedeľu a v štátom uznaný deň pracovného pokoja",

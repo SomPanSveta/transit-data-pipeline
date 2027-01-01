@@ -21,8 +21,9 @@ import re
 import sys
 import tempfile
 import urllib.parse
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 import pymupdf
 import requests
@@ -31,7 +32,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from mhd_gtfs_common import (  # noqa: E402
+from mhd_gtfs_common import (
     AGENCY_LANG,
     AGENCY_TIMEZONE,
     BASE_DOW_SYMBOLS,
@@ -46,17 +47,19 @@ from mhd_gtfs_common import (  # noqa: E402
     _write_osm_cache,
     browser_headers,
     build_gtfs_calendars,
-    build_osm_shapes_for_trips as _common_build_osm_shapes_for_trips,
     download_pdf,
     extract_page_spans,
-    fetch_osm_bundle as _common_fetch_osm_bundle,
     format_gtfs_time,
     format_slovak_route_title,
-    resolve_stops_from_osm as _common_resolve_stops_from_osm,
     route_visual_style,
     run_gtfs_validator,
     write_gtfs_zip,
 )
+from mhd_gtfs_common import (
+    build_osm_shapes_for_trips as _common_build_osm_shapes_for_trips,
+)
+from mhd_gtfs_common import fetch_osm_bundle as _common_fetch_osm_bundle
+from mhd_gtfs_common import resolve_stops_from_osm as _common_resolve_stops_from_osm
 
 DEFAULT_INDEX_URL = "https://sadpp.sk/doprava/mhd/mhdpoprad/"
 DEFAULT_OSM_CACHE_PATH = SCRIPT_DIR.parent / "config" / "poprad_mhd_osm_cache.json.gz"

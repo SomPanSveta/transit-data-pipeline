@@ -297,7 +297,7 @@ def validate_database(
 ) -> ValidationResult:
     """Validate a .db or .db.gz GTFS SQLite database."""
     db_path = Path(db_path)
-    ref_date = reference_date or dt.datetime.now(dt.timezone.utc).date()
+    ref_date = reference_date or dt.datetime.now(dt.UTC).date()
 
     if db_path.suffix.lower() == ".gz":
         if not db_path.exists():

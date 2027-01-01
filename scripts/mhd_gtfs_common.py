@@ -20,8 +20,9 @@ import subprocess
 import sys
 import unicodedata
 import zipfile
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any
 
 import pymupdf
 import requests
@@ -31,7 +32,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from osm_shapes_enricher import (  # noqa: E402
+from osm_shapes_enricher import (
     DEFAULT_OVERPASS_URLS,
     OVERPASS_USER_AGENT,
     OsmRelationCandidate,
@@ -1723,7 +1724,7 @@ def build_osm_shapes_for_trips(
             continue
 
         digest = hashlib.sha1(
-            f"{r_short}:{dir_id}:{source_tag}:{','.join(sids)}".encode("utf-8")
+            f"{r_short}:{dir_id}:{source_tag}:{','.join(sids)}".encode()
         ).hexdigest()[:10]
         shape_id = f"{shape_prefix}{r_short}_{dir_id}_{digest}"
         shapes_by_id[shape_id] = chosen_coords

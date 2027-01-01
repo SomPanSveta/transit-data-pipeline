@@ -26,7 +26,6 @@ from scripts.gtfs_to_sqlite import (
 )
 from scripts.validate_db import validate_database
 
-
 # ---------------------------------------------------------------------------
 # Helpers to construct synthetic GTFS ZIP fixtures
 # ---------------------------------------------------------------------------
@@ -375,7 +374,7 @@ class FakeResponse:
                 break
             yield chunk
 
-    def __enter__(self) -> "FakeResponse":
+    def __enter__(self) -> FakeResponse:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
