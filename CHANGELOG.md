@@ -5,6 +5,12 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.8] - 2027-01-02
+
+### Fixed
+- **100% MHD Trenčín road-snapped shapes coverage (`scripts/mhd_gtfs_common.py`):** keep public `highway=service, service=driveway` segments in `_OsmRoadRouter` with a deterrent weight (`2.4x`) instead of dropping them, while still excluding `parking_aisle` and `access=private|no` ways (unless bus/PSV allowed). Previously unrouted stop `Biskupice, SOŠ LT` now snaps cleanly onto the road network, raising MHD Trenčín shape coverage from 1,405/1,409 to **1,409/1,409 (100%)** (`MHD_TN_2_7`, `MHD_TN_P5_3`, `MHD_TN_P5_8`, `MHD_TN_P5_10`, all max stop distances `9.6–94.5 m <= 98 m`).
+- **Strip sentinel & out-of-range GTFS `shapes.txt` coordinates (`scripts/gtfs_to_sqlite.py`):** `_load_shapes` now rejects out-of-range WGS84 coordinates and sentinel placeholders (`abs(lat) <= 1.0` or `abs(lon) <= 1.0`), permanently removing 2,084 `(-1.0, -1.0)` sentinel points from SAD Trenčín (`f1_shp_*`) and protecting all 16 regions.
+
 ## [0.8.7] - 2027-01-02
 
 ### Added

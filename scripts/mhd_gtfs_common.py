@@ -1436,10 +1436,12 @@ class _OsmRoadRouter:
             access_tag = str(tags.get("access") or "").strip().lower()
             service_tag = str(tags.get("service") or "").strip().lower()
             if hw == "service":
-                if service_tag in ("driveway", "parking_aisle") and bus_tag not in ("yes", "designated"):
+                if service_tag == "parking_aisle" and bus_tag not in ("yes", "designated"):
                     continue
                 if access_tag in ("private", "no") and bus_tag not in ("yes", "designated"):
                     continue
+                if service_tag == "driveway" and bus_tag not in ("yes", "designated"):
+                    w_mul = 2.4
 
             geom = el.get("geometry")
             if not isinstance(geom, list) or len(geom) < 2:

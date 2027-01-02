@@ -271,6 +271,36 @@ def test_validity_dates_computed_without_feed_info(tmp_path: Path) -> None:
     assert result.timezone == "Europe/Prague"
 
 
+def test_load_shapes_drops_sentinel_and_out_of_range_coordinates(tmp_path: Path) -> None:
+    files = sample_cz_sk_gtfs_files()
+    files["shapes.txt"] = (
+        "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n"
+        "SHP_1,-1.0,-1.0,1\n"
+        "SHP_1,48.89867,18.07789,2\n"
+        "SHP_1,0.0,0.0,3\n"
+        "SHP_1,48.89595,18.05157,4\n"
+        "SHP_1,95.0,18.0,5\n"
+        "SHP_1,48.89118,18.03761,6\n"
+    )
+    gtfs_zip = make_gtfs_zip(tmp_path / "sentinel_shapes.zip", files)
+    out_db = tmp_path / "sentinel_shapes.db"
+
+    result = build_gtfs_sqlite(gtfs_zip, out_db, region_id="sk_trencin_tsk")
+    assert result.counts["shapes"] == 3
+
+    conn = sqlite3.connect(str(out_db))
+    try:
+        rows = conn.execute(
+            "SELECT shape_pt_sequence, shape_pt_lat, shape_pt_lon "
+            "FROM shapes WHERE shape_id = 'SHP_1' ORDER BY shape_pt_sequence"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    assert [r[0] for r in rows] == [2, 4, 6]
+    assert all(abs(r[1]) > 1.0 and abs(r[2]) > 1.0 for r in rows)
+
+
 # ---------------------------------------------------------------------------
 # 3. validate_db.py pass / fail tests
 # ---------------------------------------------------------------------------

@@ -602,6 +602,9 @@ def _load_shapes(zf: zipfile.ZipFile, cur: sqlite3.Cursor, id_prefix: str = "") 
         except ValueError:
             skipped += 1
             continue
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0) or abs(lat) <= 1.0 or abs(lon) <= 1.0:
+            skipped += 1
+            continue
         batch.append(
             (
                 _prefix_id(shape_id, id_prefix),
