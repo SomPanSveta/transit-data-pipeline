@@ -382,6 +382,37 @@ def _discover_index_pdf_urls(
     return sorted(dict.fromkeys(urls))
 
 
+def resolve_slovensko_sk_gtfs_url(
+    dataset_id: str,
+    session: requests.Session,
+    timeout: int = 30,
+) -> str | None:
+    """Resolve the latest GTFS downloadUrl for a data.slovensko.sk open-data dataset."""
+    try:
+        resp = session.post(
+            "https://data.slovensko.sk/datasets/search",
+            json={
+                "language": "sk",
+                "page": 1,
+                "pageSize": 1,
+                "filters": {"id": [dataset_id]},
+                "requiredFacets": [],
+            },
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        items = payload.get("items") or []
+        distributions = (items[0].get("distributions") or []) if items else []
+        download_url = str(distributions[0].get("downloadUrl") or "").strip() if distributions else ""
+        return download_url or None
+    except Exception as exc:
+        logger.warning(
+            "Failed to resolve data.slovensko.sk dataset %s: %s", dataset_id, exc
+        )
+        return None
+
+
 def process_region(
     region_cfg: dict[str, Any],
     prev_entry: dict[str, Any] | None,
@@ -396,6 +427,12 @@ def process_region(
     """Process a single region (1 or more GTFS feeds): Smart Skip -> download -> build -> validate -> fallback."""
     region_id = region_cfg["id"]
     gtfs_urls = _get_region_gtfs_urls(region_cfg)
+    sk_dataset_id = str(region_cfg.get("slovensko_sk_dataset_id") or "").strip()
+    if sk_dataset_id:
+        resolved_url = resolve_slovensko_sk_gtfs_url(sk_dataset_id, session)
+        if resolved_url:
+            logger.info("[%s] Resolved data.slovensko.sk dataset %s -> %s", region_id, sk_dataset_id, resolved_url)
+            gtfs_urls = [resolved_url]
     generated_specs: list[dict[str, Any]] = list(region_cfg.get("generated_gtfs") or [])
     db_filename = region_cfg.get("db_filename") or f"region_{region_id}.db.gz"
     smoke_stop = region_cfg.get("smoke_test_stop")

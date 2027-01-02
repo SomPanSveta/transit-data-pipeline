@@ -125,9 +125,9 @@
         "max_lat": 49.61,
         "max_lon": 22.57
       },
-      "gtfs_url": "https://transiq.xhyrom.dev/gtfs/sk/zssk.zip",
+      "slovensko_sk_dataset_id": "ebeeedf1-aca2-451a-bdc0-35d536714888",
+      "gtfs_url": "https://data.slovensko.sk/download?id=65f12583-ddfc-4363-a82f-371cf62dd4ec",
       "enrich_osm_shapes": true,
-      "allow_expired": true,
       "smoke_test_stop": "Bratislava",
       "db_filename": "region_sk_national_rail.db.gz"
     },

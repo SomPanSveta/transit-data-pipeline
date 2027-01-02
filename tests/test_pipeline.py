@@ -942,7 +942,8 @@ def test_regions_json_phase3_enabled_regions() -> None:
         "sk_trnava_ttsk",
     }
     zssk = next(r for r in cfg["regions"] if r["id"] == "sk_national_rail")
-    assert zssk.get("allow_expired") is True
+    assert zssk.get("slovensko_sk_dataset_id") == "ebeeedf1-aca2-451a-bdc0-35d536714888"
+    assert not zssk.get("allow_expired")
 
     # Newly added regions must not require allow_expired and must have valid metadata
     for rid in (

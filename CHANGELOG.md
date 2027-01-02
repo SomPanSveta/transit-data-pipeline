@@ -5,6 +5,11 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.6] - 2027-01-02
+
+### Fixed
+- **Slovak National Rail (`sk_national_rail`) 2026/2027 timetable:** switched `sk_national_rail` from the stale `transiq.xhyrom.dev/gtfs/sk/zssk.zip` mirror (expired `2026-12-12`) to the official `data.slovensko.sk` ŽSR/ZSSK open-data dataset (`ebeeedf1-aca2-451a-bdc0-35d536714888`, valid `2026-12-13` – `2027-12-11`), with automatic dynamic `downloadUrl` resolution via `resolve_slovensko_sk_gtfs_url()` and removed `allow_expired: true`.
+
 ## [0.8.5] - 2027-01-01
 
 ### Added
