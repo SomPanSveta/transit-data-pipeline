@@ -50,7 +50,10 @@ from generate_poprad_mhd_gtfs import (
     generate_poprad_mhd_gtfs,
 )
 from generate_trencin_mhd_gtfs import DEFAULT_PDF_URL as TRENCIN_DEFAULT_PDF_URL
-from generate_trencin_mhd_gtfs import generate_trencin_mhd_gtfs
+from generate_trencin_mhd_gtfs import (
+    discover_trencin_pdf_url,
+    generate_trencin_mhd_gtfs,
+)
 from generate_trnava_mhd_gtfs import DEFAULT_INDEX_URL as TRNAVA_DEFAULT_INDEX_URL
 from generate_trnava_mhd_gtfs import (
     discover_trnava_pdf_urls,
@@ -92,6 +95,9 @@ GENERATOR_REGISTRY: dict[str, GeneratorSpec] = {
         path_kwarg="pdf_path",
         url_kwarg="pdf_url",
         file_ext=".pdf",
+        discover_fn=lambda html, base: (
+            [u] if (u := discover_trencin_pdf_url(html, base)) else []
+        ),
     ),
     "nitra_mhd_pdf_osm": GeneratorSpec(
         kind="single_file",
@@ -465,6 +471,21 @@ def process_region(
                 g_spec.get("source_url") or g_spec.get("pdf_url") or spec.default_url
             ).strip()
             if spec.kind == "single_file":
+                disc_index = str(g_spec.get("discovery_index_url") or "").strip()
+                if disc_index and spec.discover_fn is not None:
+                    try:
+                        found = _discover_index_pdf_urls(disc_index, spec.discover_fn, session)
+                        if found:
+                            src_url = found[0]
+                            discovered_urls_by_gen[g_idx] = found
+                    except Exception as exc:
+                        logger.warning(
+                            "[%s] Single-file PDF discovery failed (%s): %s; using %s",
+                            region_id,
+                            disc_index,
+                            exc,
+                            src_url,
+                        )
                 etag, last_mod = head_check(
                     src_url,
                     session,
@@ -540,6 +561,26 @@ def process_region(
             gen_zip = tmp_dir / f"gen_{g_idx}.zip"
             try:
                 if spec.kind == "single_file":
+                    disc_index = str(g_spec.get("discovery_index_url") or "").strip()
+                    if disc_index and spec.discover_fn is not None:
+                        cached = discovered_urls_by_gen.get(g_idx)
+                        if cached:
+                            src_url = cached[0]
+                        else:
+                            try:
+                                found = _discover_index_pdf_urls(
+                                    disc_index, spec.discover_fn, session
+                                )
+                                if found:
+                                    src_url = found[0]
+                            except Exception as exc:
+                                logger.warning(
+                                    "[%s] Single-file PDF discovery failed (%s): %s; using %s",
+                                    region_id,
+                                    disc_index,
+                                    exc,
+                                    src_url,
+                                )
                     src_tmp = tmp_dir / f"gen_{g_idx}_source{spec.file_ext}"
                     try:
                         src_sha256, get_etag, get_last_mod = download_gtfs(

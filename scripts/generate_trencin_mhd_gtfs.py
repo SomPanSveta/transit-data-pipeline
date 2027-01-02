@@ -14,8 +14,10 @@ import argparse
 import collections
 import json
 import logging
+import re
 import sys
 import tempfile
+import urllib.parse
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -80,7 +82,33 @@ from mhd_gtfs_common import (
 from mhd_gtfs_common import fetch_osm_bundle as _common_fetch_osm_bundle
 from mhd_gtfs_common import resolve_stops_from_osm as _common_resolve_stops_from_osm
 
+DEFAULT_INDEX_URL = "https://trencin.transdev.sk/cestovny-poriadok/"
 DEFAULT_PDF_URL = "https://trencin.transdev.sk/wp-content/uploads/2026/12/Trencin-2027.pdf"
+_TRENCIN_BOOK_PDF_RE = re.compile(
+    r"""(?:href=["']|\b)(https?://[^\s"'<>]+/Trencin-(\d{4})[^\s"'<>]*\.pdf|/[^\s"'<>]+/Trencin-(\d{4})[^\s"'<>]*\.pdf)""",
+    re.IGNORECASE,
+)
+
+
+def discover_trencin_pdf_url(
+    html_text: str,
+    base_url: str = DEFAULT_INDEX_URL,
+) -> str | None:
+    """Discover the newest official MHD Trenčín timetable book PDF (`Trencin-YYYY*.pdf`)."""
+    candidates: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for match in _TRENCIN_BOOK_PDF_RE.finditer(html_text):
+        raw_url = match.group(1)
+        year_str = match.group(2) or match.group(3) or "0"
+        abs_url = urllib.parse.urljoin(base_url, raw_url)
+        if abs_url in seen:
+            continue
+        seen.add(abs_url)
+        candidates.append((int(year_str), abs_url))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return candidates[0][1]
 
 # Tight bounding box covering Trenčín municipality and all MHD suburban endpoints
 # (Kubrá, Kubrica, Opatová, Záblatie, Zlatovce, Biskupice, Nozdrkovce).

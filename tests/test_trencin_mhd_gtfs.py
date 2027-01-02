@@ -237,3 +237,19 @@ def test_committed_trencin_osm_cache_resolves_all_stops() -> None:
     assert len(payload.get("elements", [])) > 1000
     router = _OsmRoadRouter(payload["elements"])
     assert len(router.segments) > 2000
+
+
+def test_discover_trencin_pdf_url_picks_newest_timetable_book() -> None:
+    from scripts.generate_trencin_mhd_gtfs import discover_trencin_pdf_url
+
+    html = """
+    <a href="https://trencin.transdev.sk/wp-content/uploads/2026/12/01.pdf">Linka 1</a>
+    <a href="https://trencin.transdev.sk/wp-content/uploads/2026/07/IDS_MHD-TN-prestupy-12-2025.pdf">Schema</a>
+    <a href="https://trencin.transdev.sk/wp-content/uploads/2026/12/Trencin-2027.pdf">CP 2027</a>
+    <a href="/wp-content/uploads/2027/12/Trencin-2028.pdf">CP 2028</a>
+    """
+    assert (
+        discover_trencin_pdf_url(html, "https://trencin.transdev.sk/cestovny-poriadok/")
+        == "https://trencin.transdev.sk/wp-content/uploads/2027/12/Trencin-2028.pdf"
+    )
+    assert discover_trencin_pdf_url("<a href='/01.pdf'>no book</a>") is None

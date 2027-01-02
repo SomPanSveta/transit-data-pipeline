@@ -5,6 +5,11 @@ All notable changes to **Transit Data Pipeline** (`transit-data-pipeline`) will 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.7] - 2027-01-02
+
+### Added
+- **Automatic MHD Trenčín PDF discovery (`generate_trencin_mhd_gtfs.py`, `build_pipeline.py`, `config/regions.json`):** added `discover_trencin_pdf_url()` scraping `https://trencin.transdev.sk/cestovny-poriadok/` for the latest `Trencin-YYYY*.pdf` timetable book with automatic fallback to `pdf_url`.
+
 ## [0.8.6] - 2027-01-02
 
 ### Fixed

@@ -40,6 +40,7 @@
       "generated_gtfs": [
         {
           "generator": "trencin_mhd_pdf_osm",
+          "discovery_index_url": "https://trencin.transdev.sk/cestovny-poriadok/",
           "pdf_url": "https://trencin.transdev.sk/wp-content/uploads/2026/12/Trencin-2027.pdf",
           "osm_cache": "config/trencin_mhd_osm_cache.json.gz",
           "artifact_filename": "mhd_trencin_gtfs.zip"
